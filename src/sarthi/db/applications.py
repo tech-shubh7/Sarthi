@@ -175,7 +175,7 @@ class ApplicationStore:
             return False
         row = self._conn.execute(
             "SELECT 1 FROM application WHERE site = ? AND status = 'needs_human' AND updated_at >= ?"
-            " AND (detail LIKE '%sign-in check%' OR detail LIKE '%shows you as signed out%') LIMIT 1",
+            " AND (detail LIKE '%sign-in check%' OR detail LIKE '%signed out%') LIMIT 1",
             (site, to_iso(since)),
         ).fetchone()
         return row is not None

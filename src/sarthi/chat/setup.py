@@ -224,10 +224,23 @@ def summary(profile: Profile) -> str:
     return "\n".join(lines)
 
 
+# Preferences the chat setup asks about itself; everything else (set on the dashboard) rides along in "kept".
+_DRAFTED = frozenset(
+    {"roles", "keywords", "home_country", "countries", "authorized_countries", "remote",
+     "years_experience", "min_salary", "languages"}
+)  # fmt: skip
+
+
 def draft_from(profile: Profile) -> dict[str, Any]:
-    """A saved profile as setup answers (so it can be edited the same way)."""
+    """A saved profile as setup answers (so it can be edited the same way).
+
+    Fields the chat never asks about (seniority, job types, excluded companies, "looking for", current CTC,
+    notice period...) ride along unchanged: a chat edit like "add UAE to my countries" used to rebuild the
+    profile without them and silently erase them (2026-11-29).
+    """
     p = profile.preferences
     return {
+        "kept": p.model_dump(mode="json", exclude=set(_DRAFTED)),
         "roles": list(p.roles),
         "home": p.home_country,
         "countries": sorted(p.countries),
@@ -243,15 +256,19 @@ def draft_from(profile: Profile) -> dict[str, Any]:
 
 def profile_from(draft: dict[str, Any]) -> Profile:
     """Setup answers as a profile. Raises ``ValidationError`` or ``KeyError`` when something is missing."""
-    prefs = Preferences(
-        roles=tuple(draft["roles"]),
-        home_country=draft["home"],
-        countries=frozenset(draft.get("countries", [])),
-        authorized_countries=frozenset(draft.get("visa_free", [])),
-        remote=RemotePreference(draft.get("remote", RemotePreference.OK)),
-        years_experience=draft.get("years"),
-        min_salary=Salary.model_validate(draft["salary"]) if draft.get("salary") else None,
-        languages=tuple(draft.get("languages", [])),
+    kept = {k: v for k, v in (draft.get("kept") or {}).items() if k not in _DRAFTED}
+    prefs = Preferences.model_validate(
+        {
+            **kept,
+            "roles": tuple(draft["roles"]),
+            "home_country": draft["home"],
+            "countries": frozenset(draft.get("countries", [])),
+            "authorized_countries": frozenset(draft.get("visa_free", [])),
+            "remote": RemotePreference(draft.get("remote", RemotePreference.OK)),
+            "years_experience": draft.get("years"),
+            "min_salary": Salary.model_validate(draft["salary"]) if draft.get("salary") else None,
+            "languages": tuple(draft.get("languages", [])),
+        }
     )
     skills = tuple(draft.get("skills", []))
     return Profile(preferences=prefs, skills=skills, resume_text=draft.get("resume_text", ""))
@@ -385,6 +402,9 @@ class SetupFlow:
             saved = draft_from(current)
             suggest = {key: saved[key] for key in ("roles", "skills", "years", "home")}
             draft["resume_text"] = current.resume_text
+            # What the chat does not ask (dashboard settings: exclusions, CTC, languages...) survives a redo.
+            draft["kept"] = saved["kept"]
+            draft["languages"] = saved["languages"]
         self._save_state({"step": Step.RESUME, "draft": draft, "suggest": suggest, "answered": []})
         keep = " Or reply <b>skip</b> to keep the one you sent before." if draft.get("resume_text") else ""
         await self.api.send_message(chat_id, START_TEXT + (keep or " Or reply <b>skip</b>."))

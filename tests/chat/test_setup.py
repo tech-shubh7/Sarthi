@@ -14,7 +14,7 @@ from sarthi.db.ai_store import AiStore
 from sarthi.db.chat import ChatStore
 from sarthi.db.jobs import JobStore
 from sarthi.db.matches import MatchStore
-from sarthi.jobs.models import SalaryPeriod
+from sarthi.jobs.models import EmploymentType, Salary, SalaryPeriod, Seniority
 from sarthi.profile.models import Preferences, Profile, RemotePreference
 from sarthi.profile.store import load_profile, save_profile
 from sarthi.queue.tasks import PermanentError, TaskQueue
@@ -519,3 +519,31 @@ async def test_remove_ml_engineer_stays_removed(
     await bot.handle_update(document())
     await answer(bot, "remove ML engineer")
     assert api.texts()[-2] == "✓ Roles: <b>Backend Engineer, AI Engineer</b>"  # no rule puts it back
+
+
+def test_a_chat_edit_keeps_every_setting_the_chat_never_asks_about() -> None:
+    # "add UAE to my countries" round-trips the profile through the setup draft: it used to drop seniority,
+    # job types, exclusions, "looking for", current CTC and notice period (2026-11-29).
+
+    prefs = Preferences(
+        roles=("Backend Engineer",),
+        home_country="IN",
+        seniority=frozenset({Seniority.JUNIOR}),
+        employment_types=frozenset({EmploymentType.FULL_TIME, EmploymentType.CONTRACT}),
+        exclude_companies=("Acme Scam Ltd",),
+        exclude_keywords=("unpaid",),
+        looking_for="Backend roles with Python",
+        ruled_out="No sales roles",
+        current_ctc=Salary(minimum=600000, currency="INR", period=SalaryPeriod.YEAR),
+        notice_days=30,
+        notice_negotiable=True,
+        languages=("Hindi",),
+    )
+    profile = Profile(preferences=prefs, skills=("Python",), resume_text="Asha Rao (fictional).")
+    draft = setup_flow.draft_from(profile)
+    draft["countries"] = ["AE"]  # the chat edit
+    edited = setup_flow.profile_from(draft).preferences
+    assert edited.countries == frozenset({"AE"})
+    for field in ("seniority", "employment_types", "exclude_companies", "exclude_keywords", "looking_for",
+                  "ruled_out", "current_ctc", "notice_days", "notice_negotiable", "languages"):  # fmt: skip
+        assert getattr(edited, field) == getattr(prefs, field), field

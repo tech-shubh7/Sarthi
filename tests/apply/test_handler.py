@@ -466,7 +466,7 @@ async def test_a_missing_login_tells_the_user_how_to_log_in(
     assert "signed out" in result["detail"] and "/login" in result["detail"]
 
 
-async def test_a_sign_in_wall_with_a_saved_login_does_not_say_log_in_again(
+async def test_a_sign_in_wall_with_a_saved_login_is_honest_and_resumes_after_a_login(
     conn: sqlite3.Connection, job_store: JobStore, queue: TaskQueue, tmp_path: Path, clock: FakeClock
 ) -> None:
     write_login_cookie(tmp_path, ".www.linkedin.com", "li_at")  # the real login cookie is on disk
@@ -477,8 +477,10 @@ async def test_a_sign_in_wall_with_a_saved_login_does_not_say_log_in_again(
     )
     result = payload(queue, names.APPLY_RESULT)
     detail = result["detail"]
-    assert "login is saved" in detail and "by hand" in detail
-    assert "/login" not in detail and "signed out" not in detail  # never told to log in again
+    assert "saved login is there" in detail and "by hand" in detail  # honest: often a one-off check...
+    # ...but a site can revoke a session it left on disk: a fresh login must still resume this job
+    store = ApplicationStore(conn, clock=clock)
+    assert job_id in store.waiting_for_login("linkedin.com")
 
 
 async def test_a_sites_sign_in_wall_is_announced_once_not_for_every_job(

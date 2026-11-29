@@ -191,11 +191,13 @@ class Applier:
     def _login_detail(site: str, *, logged_in: bool) -> str:
         """Why this job needs the user — honest about whether their login is still saved."""
         if logged_in:
-            # The auth cookie is there, so this is a bot check on this one page, not a real logout: never
-            # send the user to log in to the whole site again (2026-11-29).
+            # A login cookie is on disk, so this is often a one-off check, not a logout; but a site can also
+            # revoke a session it still left on disk. Say both, and keep "signed out" in the text so a login
+            # resumes the waiting jobs (ApplicationStore.waiting_for_login) (2026-11-29).
             return (
-                f"{site} showed a sign-in check this time, but your login is saved — apply this one by hand. "
-                "You do not need to log in again; Sarthi keeps trying the others."
+                f"{site} showed you as signed out this time, though a saved login is there (often a one-off "
+                "check). Apply this one by hand; if it keeps happening, log in once more in Settings > "
+                "Job-site logins and the waiting jobs continue."
             )
         return (
             f"{site} shows you as signed out. Log in once in Settings > Job-site logins (or /login in "
