@@ -16,7 +16,7 @@ from sarthi.db.answers import AnswerStore
 from sarthi.db.documents import DocumentStore
 from sarthi.db.jobs import JobStore
 from sarthi.jobs.countries import name as country_name
-from sarthi.jobs.forms import Applicant, FormContext, split_bank
+from sarthi.jobs.forms import Applicant, FormContext, notice_text, split_bank
 from sarthi.jobs.models import JobPosting, RemoteType
 from sarthi.profile.master import MasterResume, load_master, master_path
 from sarthi.profile.models import Profile
@@ -89,6 +89,7 @@ def applicant(
     authorised, sponsorship = visa_facts(profile, job)
     home = country_name(profile.preferences.home_country)
     website = next((link for link in links if "linkedin" not in link and "github" not in link), "")
+    notice = profile.preferences.notice_days
     return Applicant(
         first_name=first,
         last_name=last,
@@ -105,6 +106,11 @@ def applicant(
         work_authorized=authorised,
         willing_to_relocate=relocation(profile, job),
         salary_expectation=salary_text(profile),
+        expected_ctc=profile.preferences.min_salary,
+        current_ctc=profile.preferences.current_ctc,
+        notice_period=notice_text(notice) if notice is not None else "",
+        notice_days=notice,
+        notice_negotiable=profile.preferences.notice_negotiable,
         current_company=latest.company if current and latest else "",
         current_title=latest.title if current and latest else "",
         school=school.school if school else "",

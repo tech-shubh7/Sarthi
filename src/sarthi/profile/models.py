@@ -55,6 +55,11 @@ class Preferences(BaseModel):
     employment_types: frozenset[EmploymentType] = frozenset({EmploymentType.FULL_TIME})
     years_experience: float | None = Field(default=None, ge=0, le=60)
     min_salary: Salary | None = None
+    # Asked by most Indian forms (Naukri, Darwinbox, Greenhouse for Indian companies); only fill forms, never
+    # decide a match (2026-11-29). The amount is ``minimum``, as for the salary floor.
+    current_ctc: Salary | None = Field(default=None, description="What the user is paid now (CTC).")
+    notice_days: int | None = Field(default=None, ge=0, le=180, description="Notice period in days; 0: none.")
+    notice_negotiable: bool | None = None
     exclude_companies: tuple[ShortText, ...] = ()
     exclude_keywords: tuple[ShortText, ...] = ()
     looking_for: str = Field(default="", max_length=2000)
@@ -64,6 +69,8 @@ class Preferences(BaseModel):
     def _salary_floor_has_a_minimum(self) -> Self:
         if self.min_salary is not None and self.min_salary.minimum is None:
             raise ValueError("min_salary needs a minimum amount")
+        if self.current_ctc is not None and self.current_ctc.minimum is None:
+            raise ValueError("current_ctc needs an amount")
         return self
 
     @property
@@ -90,5 +97,13 @@ class Profile(BaseModel):
     def version(self) -> str:
         """Short hash of the profile; matches are re-run when it changes."""
         # A field added later is left out while unset, so an upgrade alone does not re-run every match.
-        unset = {"preferences": {"languages"}} if not self.preferences.languages else None
-        return hashlib.sha256(self.model_dump_json(exclude=unset).encode()).hexdigest()[:12]
+        left_out: set[str] = set() if self.preferences.languages else {"languages"}
+        # Form-only facts are always left out (2026-11-29): forms read them live, and a new notice period must
+        # not re-run every match or re-make every tailored resume.
+        left_out |= _FORM_ONLY
+        return hashlib.sha256(self.model_dump_json(exclude={"preferences": left_out}).encode()).hexdigest()[
+            :12
+        ]
+
+
+_FORM_ONLY = frozenset({"current_ctc", "notice_days", "notice_negotiable"})

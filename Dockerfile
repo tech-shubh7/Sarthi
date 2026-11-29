@@ -45,7 +45,10 @@ RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev
 RUN useradd --create-home --uid 1000 sarthi && mkdir -p /app/data && chown sarthi:sarthi /app/data
 USER sarthi
 
+# HOME set explicitly: `--user` with another id (docker-compose.yml's SARTHI_UID) has no account here, and
+# Docker would give it HOME=/ (read-only). (2026-11-29)
 ENV PATH="/app/.venv/bin:$PATH" \
+    HOME=/home/sarthi \
     SARTHI_DATA_DIR=/app/data
 EXPOSE 8765 6080
 ENTRYPOINT ["sarthi"]

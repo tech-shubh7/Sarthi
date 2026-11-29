@@ -1,0 +1,53 @@
+name: Docker image
+
+# Every change to main that touches the image publishes ghcr.io/tech-shubh7/sarthi:latest, so a Docker install
+# pulls it in about a minute instead of building for 10 to 30 minutes. Version tags (v0.1.0) are published by
+# release.yml, with the same cache, so a tag is not built twice. (2026-11-29)
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - Dockerfile
+      - pyproject.toml
+      - uv.lock
+      - docker-compose.yml
+      - .github/workflows/docker-image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write # the image on ghcr.io
+
+concurrency:
+  group: docker-image-${{ github.ref }}
+  cancel-in-progress: true # only the newest commit's image matters
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }} # lowercased by the action, as ghcr.io requires
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

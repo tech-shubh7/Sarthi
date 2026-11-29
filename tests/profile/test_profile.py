@@ -28,6 +28,11 @@ def test_home_is_always_a_work_and_visa_free_country() -> None:
         {"countries": ["gb"]},
         {"years_experience": -1},
         {"min_salary": {"currency": "INR"}},
+        {"current_ctc": {"currency": "INR"}},
+        {"current_ctc": {"currency": "INR", "minimum": -1}},
+        {"notice_days": -1},
+        {"notice_days": 181},
+        {"notice_negotiable": "maybe"},
         {"unknown_field": 1},
     ],
 )
@@ -41,6 +46,27 @@ def test_version_changes_with_the_profile() -> None:
     b = Profile(preferences=prefs(keywords=["python"]))
     assert a.version == Profile(preferences=prefs()).version
     assert a.version != b.version
+
+
+def test_form_only_facts_never_change_the_version() -> None:
+    # Hashes from before current CTC and notice period existed (2026-11-29): an upgrade re-runs no match.
+    old = Profile(preferences=prefs())
+    with_languages = Profile(
+        preferences=prefs(
+            roles=["Data Engineer"],
+            languages=["Hindi"],
+            min_salary={"currency": "INR", "minimum": 1_200_000},
+        ),
+        skills=("Python",),
+    )
+    assert (old.version, with_languages.version) == ("0c39eb51a8fb", "339430ca12ea")
+    filled = Profile(
+        preferences=prefs(
+            current_ctc={"currency": "INR", "minimum": 600_000}, notice_days=30, notice_negotiable=True
+        )
+    )
+    assert filled.version == old.version  # forms read them live; matches and resumes do not use them
+    assert filled.preferences.notice_days == 30
 
 
 def test_save_and_load_is_atomic_and_private(tmp_path: Path) -> None:

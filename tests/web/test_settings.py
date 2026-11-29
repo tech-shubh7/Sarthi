@@ -241,6 +241,60 @@ def test_the_saved_profile_fills_the_form_back() -> None:
     assert again == saved
 
 
+INDIAN_FORMS = {"current_ctc": "6 LPA", "notice_days": "2 months", "notice_negotiable": "yes"}
+
+
+def test_current_ctc_and_notice_period_for_indian_forms() -> None:
+    result = profile_from_form(FORM | INDIAN_FORMS, PROFILE)
+    assert result.profile is not None, result.errors
+    p = result.profile.preferences
+    assert p.current_ctc is not None and (p.current_ctc.currency, p.current_ctc.minimum) == ("INR", 600_000)
+    assert p.min_salary is not None and p.min_salary.minimum == 600_000  # its own field, not the current CTC
+    assert (p.notice_days, p.notice_negotiable) == (60, True)
+    values = form_values(result.profile)
+    assert (values["notice_days"], values["notice_negotiable"]) == ("60", "yes")
+    assert profile_from_form(values, result.profile).profile == result.profile  # fills the form back
+    # They only fill forms: setting them re-runs no match.
+    assert result.profile.version == profile_from_form(FORM, PROFILE).profile.version  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize(
+    ("typed", "days"),
+    [
+        ("30", 30),
+        ("30 days", 30),
+        ("6 weeks", 42),
+        ("1.5 months", 45),
+        ("Immediately", 0),
+        ("0", 0),
+        ("", None),
+    ],
+)
+def test_notice_period_is_read_in_days(typed: str, days: int | None) -> None:
+    result = profile_from_form(FORM | {"notice_days": typed}, PROFILE)
+    assert result.profile is not None, result.errors
+    assert result.profile.preferences.notice_days == days
+
+
+def test_the_indian_form_fields_are_optional_and_checked() -> None:
+    empty = profile_from_form(FORM, PROFILE).profile
+    assert empty is not None
+    p = empty.preferences
+    assert (p.current_ctc, p.notice_days, p.notice_negotiable) == (None, None, None)
+    assert form_values(empty)["current_ctc"] == ""
+    for key, bad in [
+        ("notice_days", "181"),
+        ("notice_days", "7 months"),
+        ("notice_days", "-5"),
+        ("notice_days", "soon"),
+        ("notice_negotiable", "maybe"),
+        ("current_ctc", "a lot"),
+    ]:
+        result = profile_from_form(FORM | {key: bad}, PROFILE)
+        assert result.profile is None and key in result.errors, (key, bad)
+    assert profile_from_form(FORM | {"current_ctc": "skip"}, PROFILE).profile is not None
+
+
 # ---- the guards ----
 
 

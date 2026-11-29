@@ -21,7 +21,6 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import duckdb
 import httpx
 from ats_scrapers.models import ATSType
 from ats_scrapers.models import Job as AtsJob
@@ -30,7 +29,7 @@ from pydantic import ValidationError
 from sarthi.clock import Clock, utcnow
 from sarthi.jobs import countries
 from sarthi.jobs.models import JobPosting
-from sarthi.queue.tasks import RetryableError
+from sarthi.queue.tasks import PermanentError, RetryableError
 from sarthi.sources import web
 from sarthi.sources.ats import to_posting
 from sarthi.sources.base import SearchQuery
@@ -51,6 +50,10 @@ MIN_LOOK_BACK = timedelta(days=2)  # the snapshot is refreshed about daily; repo
 INTERRUPT_WAIT_S = 10.0  # how long a stopped scan gets to end
 QUERY_TIMEOUT_S = 600.0  # a slow connection still finishes; a stuck one is stopped (and retried later)
 EXTENSIONS_ENV = "SARTHI_DUCKDB_EXTENSIONS"
+BLOCKED = (
+    "the company-pages catalog needs DuckDB, which Windows Smart App Control blocked: "
+    "run Sarthi in WSL or Docker, or turn Smart App Control off"
+)
 _KNOWN_SYSTEMS = frozenset(str(system) for system in ATSType)
 _SYSTEM_NAME = re.compile(r"[a-z][a-z0-9_-]{0,39}", re.IGNORECASE)
 _ROLE_STYLE = re.compile(r"(back|front|full)[ -]+(end|stack)")
@@ -162,6 +165,14 @@ class CatalogSource:
 
 async def _run(sql: str, params: list[Any]) -> list[dict[str, Any]]:
     """Run the query in a worker thread with capped memory; interrupted when it takes too long."""
+    # Imported here, not at the top (2026-11-29): Windows Smart App Control blocks DuckDB's compiled module
+    # ("An Application Control policy has blocked this file"), and at the top that stopped all of Sarthi from
+    # starting. Here only this source fails, and its health on the Sources page says why. Retrying will not
+    # help, so the failure is permanent.
+    try:
+        import duckdb  # noqa: PLC0415
+    except (ImportError, OSError) as error:
+        raise PermanentError(f"catalog: {BLOCKED} ({type(error).__name__}: {str(error)[:200]})") from None
     # The Docker image ships DuckDB's httpfs extension here: its home folder is a no-exec tmpfs, where a
     # downloaded extension could not be loaded.
     folder = os.environ.get(EXTENSIONS_ENV)

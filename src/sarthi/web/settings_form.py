@@ -6,6 +6,7 @@ the same here as there. Nothing is saved from here: the app saves what ``profile
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -13,6 +14,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from sarthi.jobs.geo import country_name
+from sarthi.jobs.models import Salary
 from sarthi.profile.answers import (
     is_none,
     is_salary_skip,
@@ -26,13 +28,38 @@ from sarthi.profile.models import Preferences, Profile, RemotePreference
 MAX_FIELD_CHARS = 2000
 FIELDS = (
     "roles", "home", "countries", "visa_free", "languages", "remote", "years", "skills", "salary",
-    "exclude_companies", "looking_for", "ruled_out",
+    "current_ctc", "notice_days", "notice_negotiable", "exclude_companies", "looking_for", "ruled_out",
 )  # fmt: skip
 REMOTE_CHOICES = {
     RemotePreference.OK.value: "Remote, hybrid or on-site",
     RemotePreference.ONLY.value: "Remote only",
     RemotePreference.NO.value: "No remote (on-site or hybrid)",
 }
+NEGOTIABLE_CHOICES = {"": "Not set (you answer on each form)", "yes": "Yes", "no": "No"}
+MAX_NOTICE_DAYS = 180
+_NOTICE = re.compile(r"(\d+(?:\.\d+)?)\s*(d|days?|w|weeks?|m|months?)?")
+_NOTICE_UNIT_DAYS = {"": 1, "d": 1, "w": 7, "m": 30}
+_NO_NOTICE = re.compile(r"immediate(ly)?|none|no notice|nil|0")
+
+
+def _salary_text(salary: Salary | None) -> str:
+    return (
+        f"{salary.currency} {salary.minimum:,.0f} / {salary.period.value}"
+        if salary and salary.minimum
+        else ""
+    )
+
+
+def parse_notice_days(text: str) -> int | None:
+    """Notice in days: "30", "30 days", "2 months", "6 weeks", "immediately" (0). None when unclear."""
+    low = text.strip().lower().rstrip(".")
+    if _NO_NOTICE.fullmatch(low):
+        return 0
+    match = _NOTICE.fullmatch(low)
+    if match is None:
+        return None
+    days = float(match[1]) * _NOTICE_UNIT_DAYS[(match[2] or "")[:1]]
+    return round(days) if days == round(days) and days <= MAX_NOTICE_DAYS else None
 
 
 @dataclass
@@ -53,7 +80,7 @@ def form_values(profile: Profile | None) -> dict[str, str]:
     if profile is None:
         return {"remote": RemotePreference.OK.value}
     p = profile.preferences
-    salary = p.min_salary
+    negotiable = {True: "yes", False: "no", None: ""}[p.notice_negotiable]
     return {
         "roles": ", ".join(p.roles),
         "home": country_name(p.home_country),
@@ -63,9 +90,10 @@ def form_values(profile: Profile | None) -> dict[str, str]:
         "remote": p.remote.value,
         "years": f"{p.years_experience:g}" if p.years_experience is not None else "",
         "skills": ", ".join((*profile.skills, *p.keywords)),
-        "salary": f"{salary.currency} {salary.minimum:,.0f} / {salary.period.value}"
-        if salary is not None and salary.minimum
-        else "",
+        "salary": _salary_text(p.min_salary),
+        "current_ctc": _salary_text(p.current_ctc),
+        "notice_days": str(p.notice_days) if p.notice_days is not None else "",
+        "notice_negotiable": negotiable,
         "exclude_companies": ", ".join(p.exclude_companies),
         "looking_for": p.looking_for,
         "ruled_out": p.ruled_out,
@@ -118,6 +146,20 @@ def profile_from_form(form: Mapping[str, str], current: Profile | None, resume_t
         salary = parse_salary(values["salary"], home)
         if salary is None:
             errors["salary"] = "Write it like 6 LPA, 80k GBP or USD 120000, or leave it empty."
+    current_ctc = None
+    if values["current_ctc"] and not is_salary_skip(values["current_ctc"]):
+        current_ctc = parse_salary(values["current_ctc"], home)
+        if current_ctc is None:
+            errors["current_ctc"] = (
+                "Write it like 6 LPA, 50000 INR per month or USD 90000, or leave it empty."
+            )
+    notice = parse_notice_days(values["notice_days"]) if values["notice_days"] else None
+    if values["notice_days"] and notice is None:
+        errors["notice_days"] = (
+            "Write days from 0 to 180, like 30, 2 months or immediately, or leave it empty."
+        )
+    if values["notice_negotiable"] not in NEGOTIABLE_CHOICES:
+        errors["notice_negotiable"] = "Pick one."
     languages = tuple(s for s in split_list(values["languages"]) if s)[:12]
     skills = tuple(s for s in split_list(values["skills"]) if s)[:60]
     excluded = tuple(c for c in split_list(values["exclude_companies"]) if c)[:50]
@@ -133,6 +175,9 @@ def profile_from_form(form: Mapping[str, str], current: Profile | None, resume_t
             remote=RemotePreference(remote),
             years_experience=years,
             min_salary=salary,
+            current_ctc=current_ctc,
+            notice_days=notice,
+            notice_negotiable={"yes": True, "no": False}.get(values["notice_negotiable"]),
             exclude_companies=excluded,
             looking_for=values["looking_for"],
             ruled_out=values["ruled_out"],

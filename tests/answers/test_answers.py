@@ -270,6 +270,24 @@ def test_applicant_from_profile_and_resume() -> None:
     assert applicant(profile(), None, make_job(), {}).first_name == ""
 
 
+def test_applicant_carries_current_ctc_and_notice_from_the_profile() -> None:
+    indian = profile(
+        min_salary={"currency": "INR", "minimum": 1_000_000},
+        current_ctc={"currency": "INR", "minimum": 600_000},
+        notice_days=60,
+        notice_negotiable=False,
+    )
+    who = applicant(indian, None, make_job(country_codes=["IN"]), {})
+    assert who.current_ctc is not None and who.current_ctc.minimum == 600_000
+    assert who.expected_ctc is not None and who.expected_ctc.minimum == 1_000_000
+    assert (who.notice_days, who.notice_period, who.notice_negotiable) == (60, "60 days", False)
+    unset = applicant(profile(), None, make_job(), {})  # nothing set: every one of these goes to the user
+    assert (unset.current_ctc, unset.notice_days, unset.notice_period, unset.notice_negotiable) == (
+        None, None, "", None,
+    )  # fmt: skip
+    assert applicant(profile(notice_days=0), None, make_job(), {}).notice_period == "Immediately"
+
+
 # ---- the answer bank -------------------------------------------------------------------------------------
 
 

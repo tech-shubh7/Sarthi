@@ -4,12 +4,17 @@ Design follows JobRadar's board watcher: a tick every minute queues a ``source_c
 due. Each check looks back to its last successful read, so time the computer was off is filled in
 automatically. A failing source waits longer after each failure (up to 8x its interval) instead of hammering
 the site, and recovers on its own.
+
+Each wait is stretched or shortened by up to 15% (2026-11-29): reads on exact clockwork from a home IP look
+like a bot, so polls drift. The wait is drawn once per check, so every tick until then agrees on when it is
+due.
 """
 
 from __future__ import annotations
 
 import logging
 import math
+import random
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -34,6 +39,8 @@ FIRST_LOOK_BACK_HOURS = {"boards": 24, "company": 72, "feed": 72}
 MAX_LOOK_BACK_HOURS = 168
 LOOK_BACK_MARGIN_HOURS = 1
 MAX_BACKOFF_FACTOR = 8
+JITTER = 0.15  # each wait is its interval (times any backoff) +-15%
+MIN_WAIT = timedelta(minutes=1)  # the tick's own step: never due again sooner
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,14 +130,17 @@ class SourceScheduler:
         load_profile: Callable[[], Profile | None],
         *,
         clock: Clock = utcnow,
+        rng: random.Random | None = None,
     ) -> None:
-        """Watch ``planned`` sources, storing jobs through ``ingestor``."""
+        """Watch ``planned`` sources, storing jobs through ``ingestor``; ``rng`` draws each wait's jitter."""
         self.planned = {p.source.name: p for p in planned}
         self.ingestor = ingestor
         self.states = states
         self.queue = queue
         self._load_profile = load_profile
         self._clock = clock
+        self._rng = rng or random.Random()  # noqa: S311  (timing drift, not security)
+        self._jitter: dict[str, tuple[str, float]] = {}  # source -> (the check it is for, its factor)
         current = load_profile()
         self._profile_version = current.version if current else None  # a restart alone forces nothing
 
@@ -142,8 +152,20 @@ class SourceScheduler:
         if state is None or state.last_checked_at is None:
             return True
         factor: int = min(2**state.consecutive_failures, MAX_BACKOFF_FACTOR)
-        next_check: datetime = from_iso(state.last_checked_at) + planned.every * factor
+        wait = max(MIN_WAIT, planned.every * factor * self._drift(state.name, state.last_checked_at))
+        next_check: datetime = from_iso(state.last_checked_at) + wait
         return next_check <= now
+
+    def _drift(self, name: str, checked_at: str) -> float:
+        """This check's wait factor in [1 - JITTER, 1 + JITTER]: drawn once, then kept until the next check.
+
+        A fresh draw on every tick would let an early draw win sooner or later, pulling every wait short.
+        """
+        kept = self._jitter.get(name)
+        if kept is None or kept[0] != checked_at:
+            kept = (checked_at, 1 + self._rng.uniform(-JITTER, JITTER))
+            self._jitter[name] = kept
+        return kept[1]
 
     def tick(self) -> int:
         """Queue every source that is due. Returns how many were queued."""

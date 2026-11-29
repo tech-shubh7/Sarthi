@@ -21,6 +21,7 @@ from sarthi.jobs.forms import (
     unanswered,
     yes_no_option,
 )
+from sarthi.jobs.models import Salary, SalaryPeriod
 
 AI_EXPERIENCE = (
     "I use AI tools daily as part of my professional job duties for my employer, but don't teach others.",
@@ -408,3 +409,105 @@ def test_a_typed_start_date_is_read_as_the_user_writes_dates() -> None:
     assert suggest(start, london).value == "2026-11-04"  # type: ignore[union-attr]
     new_york = replace(LONDON, home_country="US")
     assert suggest(start, ctx(new_york, answers={"Earliest start date": "04/11/2026"})).value == "2026-04-11"  # type: ignore[union-attr]
+
+
+# ---- Indian forms: current and expected CTC, notice period (2026-11-29) ----------------------------------
+
+INDIA = replace(
+    PERSON,
+    home_country="IN",
+    current_ctc=Salary(currency="INR", minimum=600_000),
+    expected_ctc=Salary(currency="INR", minimum=1_000_000),
+    salary_expectation="1000000 INR per year",
+    notice_days=30,
+    notice_period="30 days",
+    notice_negotiable=True,
+)
+NOTICE_DAYS = ("Immediate", "15 days", "30 days", "60 days", "90 days")
+NOTICE_MONTHS = ("Immediate", "1 Month", "2 Months", "3 Months")
+
+
+@pytest.mark.parametrize(
+    ("label", "kind", "options", "want"),
+    [
+        ("Current CTC", "text", (), "600000 INR per year"),
+        ("Current CTC (in LPA)", "text", (), "6"),
+        ("Current CTC (LPA)", "number", (), "6"),
+        ("Present CTC", "text", (), "600000 INR per year"),
+        ("CCTC", "text", (), "600000 INR per year"),
+        ("Current Annual CTC (INR)", "number", (), "600000"),
+        ("What is your current salary?", "text", (), "600000 INR per year"),
+        ("Last drawn salary", "text", (), "600000 INR per year"),
+        ("Current compensation (per annum)", "text", (), "600000 INR per year"),
+        ("Expected CTC", "text", (), "1000000 INR per year"),
+        ("Expected CTC (in Lakhs)", "number", (), "10"),
+        ("ECTC", "text", (), "1000000 INR per year"),
+        ("What are your salary expectations?", "text", (), "1000000 INR per year"),
+        ("Desired salary", "text", (), "1000000 INR per year"),
+        ("Notice period (in days)", "number", (), "30"),
+        ("Notice Period (Days)", "text", (), "30"),
+        ("Notice period", "text", (), "30 days"),
+        ("Notice period in months", "text", (), "1"),
+        ("Notice period", "select", NOTICE_DAYS, "30 days"),
+        ("Notice period", "select", NOTICE_MONTHS, "1 Month"),
+        ("Is your notice period negotiable?", "radio", ("Yes", "No"), "Yes"),
+        ("When can you start?", "date", (), to_date("30 days")),
+    ],
+)
+def test_indian_form_labels_are_answered(
+    label: str, kind: FieldType, options: tuple[str, ...], want: str | None
+) -> None:
+    got = suggest(field(label, kind, options), ctx(INDIA))
+    assert got is not None and (got.value, got.source) == (want, "profile")
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Current and expected CTC",  # one box for two amounts: only the user can split it
+        "Is your expected CTC negotiable?",  # a yes/no, not an amount
+        "Current CTC (USD)",  # never converted
+        "Current CTC per month",
+        "Are you currently serving notice period?",
+        "Are you serving your notice period?",
+        "If serving notice, mention your last working day",
+        "Last working day",
+        "LWD",
+        "Is the notice period buyout possible?",
+        "Notice period in weeks",  # 30 days is no whole number of weeks
+    ],
+)
+def test_indian_form_questions_without_a_known_answer_stay_unanswered(label: str) -> None:
+    assert suggest(field(label), ctx(INDIA)) is None
+
+
+def test_current_and_expected_pay_are_never_swapped() -> None:
+    only_expected = replace(INDIA, current_ctc=None)
+    only_current = replace(INDIA, expected_ctc=None, salary_expectation="")
+    for label in ("Current CTC", "Current CTC (in LPA)", "What is your current salary?", "CCTC"):
+        assert suggest(field(label), ctx(only_expected)) is None, label
+    for label in ("Expected CTC", "Expected CTC (in LPA)", "Salary expectations", "ECTC"):
+        assert suggest(field(label), ctx(only_current)) is None, label
+
+
+def test_unknown_notice_facts_are_left_for_the_user() -> None:
+    unknown = replace(INDIA, notice_days=None, notice_period="", notice_negotiable=None)
+    for label in ("Notice period (in days)", "Is your notice period negotiable?", "Notice period"):
+        assert suggest(field(label), ctx(unknown)) is None, label
+    odd = replace(INDIA, notice_days=45, notice_period="45 days")
+    assert suggest(field("Notice period", "select", NOTICE_DAYS), ctx(odd)) is None  # no 45-day option
+    assert suggest(field("Notice period (months)"), ctx(odd)).value == "1.5"  # type: ignore[union-attr]
+
+
+def test_monthly_pay_answers_only_monthly_questions() -> None:
+    monthly = replace(INDIA, current_ctc=Salary(currency="INR", period=SalaryPeriod.MONTH, minimum=50_000))
+    assert suggest(field("Current monthly salary"), ctx(monthly)).value == "50000 INR per month"  # type: ignore[union-attr]
+    assert suggest(field("Current CTC (in LPA)"), ctx(monthly)) is None
+    assert suggest(field("Current CTC (per annum)"), ctx(monthly)) is None
+
+
+def test_no_notice_reads_as_immediately() -> None:
+    free = replace(INDIA, notice_days=0, notice_period="Immediately")
+    assert suggest(field("Notice period"), ctx(free)).value == "Immediately"  # type: ignore[union-attr]
+    assert suggest(field("Notice period (days)", "number"), ctx(free)).value == "0"  # type: ignore[union-attr]
+    assert suggest(field("Notice period", "select", NOTICE_DAYS), ctx(free)).value == "Immediate"  # type: ignore[union-attr]

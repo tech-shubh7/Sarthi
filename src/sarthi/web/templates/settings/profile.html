@@ -59,7 +59,26 @@
     <h3>Experience and pay</h3>
     <div class="cols">
       {{ field('years', 'Years of work experience', '0 for a fresher', placeholder='1.5') }}
-      {{ field('salary', 'Minimum salary', 'Empty for none', placeholder='6 LPA, 80k GBP, USD 120000') }}
+      {{ field('salary', 'Minimum salary', 'Empty for none. Forms asking your expected salary get this', placeholder='6 LPA, 80k GBP, USD 120000') }}
+    </div>
+  </div>
+
+  <div class="form-section">
+    <h3>For application forms</h3>
+    <p class="help">Optional. Many Indian forms ask these; Sarthi fills them in so you are not asked each time.</p>
+    <div class="cols">
+      {{ field('current_ctc', 'Current CTC', 'What you are paid now. Empty to answer yourself', placeholder='6 LPA, 50000 INR per month') }}
+      {{ field('notice_days', 'Notice period', 'In days, 0 to 180. Empty to answer yourself', placeholder='30, 2 months, immediately') }}
+      {# The values match settings_form.NEGOTIABLE_CHOICES. #}
+      <div class="field{% if errors.get('notice_negotiable') %} has-error{% endif %}">
+        <label for="f-notice_negotiable">Notice period negotiable?</label>
+        <select id="f-notice_negotiable" name="notice_negotiable" {% if not can_edit %}disabled{% endif %}>
+          {% for value, text in [('', 'Not set (you answer on each form)'), ('yes', 'Yes'), ('no', 'No')] %}
+          <option value="{{ value }}" {% if values.get('notice_negotiable', '') == value %}selected{% endif %}>{{ text }}</option>
+          {% endfor %}
+        </select>
+        {% if errors.get('notice_negotiable') %}<p class="error">{{ errors['notice_negotiable'] }}</p>{% endif %}
+      </div>
     </div>
   </div>
 

@@ -15,6 +15,7 @@ from typing import Literal
 
 from sarthi.jobs.experience import experience_answer, norm, same_subject
 from sarthi.jobs.geo import location_codes
+from sarthi.jobs.models import Salary, SalaryPeriod
 
 FieldType = Literal[
     "text", "textarea", "email", "tel", "url", "number", "date", "select", "radio", "checkbox", "combobox",
@@ -52,7 +53,11 @@ class Applicant:
     work_authorized: bool | None = None  # for this job's country
     willing_to_relocate: bool | None = None
     salary_expectation: str = ""
+    expected_ctc: Salary | None = None  # the salary floor, for "Expected CTC (in LPA)"-style questions
+    current_ctc: Salary | None = None  # what the user is paid now; never the expected pay, nor the other way
     notice_period: str = ""
+    notice_days: int | None = None
+    notice_negotiable: bool | None = None
     current_company: str = ""
     current_title: str = ""
     school: str = ""
@@ -484,17 +489,20 @@ def _from_profile(form_field: FormField, ctx: FormContext) -> str | bool | None:
         return a.location
     if not prose and re.search(r"\blocation\b|\bcity\b|\baddress\b", label):
         return a.location
+    current_pay, expected_pay = bool(_CURRENT_PAY.search(label)), bool(_EXPECTED_PAY.search(label))
+    if current_pay or expected_pay:
+        # "current and expected CTC" in one box, or "is your expected CTC negotiable?": only the user knows.
+        if (current_pay and expected_pay) or re.search(r"negotia", label):
+            return None
+        if current_pay:
+            return pay_answer(a.current_ctc, label, form_field.type)
+        return pay_answer(a.expected_ctc, label, form_field.type, a.salary_expectation)
     if not prose and re.search(
         r"\b(current (company|employer)|company name|employer)\b|^company$|^org$", label
     ):
         return a.current_company
     if not prose and re.search(r"\b(current (job )?title|job title|current role|current position)\b", label):
         return a.current_title
-    if re.search(
-        r"(salary|compensation|pay|ctc) (expectation|requirement|range)|(expected|desired) (salary|compensation|pay|ctc)",
-        label,
-    ):
-        return a.salary_expectation
 
     def listed(
         value: str,
@@ -511,9 +519,83 @@ def _from_profile(form_field: FormField, ctx: FormContext) -> str | bool | None:
         return a.start_year
     if label == "end date year":
         return a.end_year
+    if _NOTICE_UNKNOWN.search(label):
+        return None  # serving notice, last working day, a buyout: nothing in the profile says
+    if re.search(r"\bnotice\b", label) and re.search(r"negotia", label):
+        return a.notice_negotiable
+    if re.search(r"\bnotice\b", label) and a.notice_days is not None:
+        return notice_answer(a.notice_days, label, form_field.type, form_field.options)
     if re.search(r"notice period|when can you start|earliest .*start|start date|available to start", label):
-        return a.notice_period
+        return a.notice_period or (notice_text(a.notice_days) if a.notice_days is not None else "")
     return None
+
+
+# Indian forms ask both "Current CTC" and "Expected CTC" (2026-11-29): each has its own answer, never the other's.
+_PAY = r"\b(ctc|salary|compensation|pay|package|remuneration|earnings)\b"
+_CURRENT_PAY = re.compile(rf"\b(current|present|existing|last drawn|drawn)\b.*{_PAY}|\bcctc\b")
+_EXPECTED_PAY = re.compile(
+    rf"\b(expected|desired|expecting|asking)\b.*{_PAY}|{_PAY} (expectation|requirement|range)|\bectc\b"
+)
+_NOTICE_UNKNOWN = re.compile(
+    r"\bserv(e|ed|ing)\b.*\bnotice\b|\blast working (day|date)\b|\blwd\b|\bresign|\bnotice\b.*\bbuy ?out\b|"
+    r"\bbuy ?out\b.*\bnotice\b"
+)
+_LAKH = 100_000
+_IN_LAKHS = re.compile(r"\blpa\b|\blakhs?\b|\blacs?\b|\blakh\b")
+_PERIOD_WORDS = {
+    SalaryPeriod.YEAR: re.compile(r"\b(per annum|annual|annually|yearly|per year|pa|p a)\b"),
+    SalaryPeriod.MONTH: re.compile(r"\b(per month|monthly|pm|p m)\b"),
+}
+_CURRENCY_WORDS = re.compile(r"\b(inr|usd|eur|gbp|aed|sgd|cad|aud|chf|rupees|rs)\b")
+
+
+def pay_answer(pay: Salary | None, label: str, field_type: FieldType, text: str = "") -> str | None:
+    """A pay amount as the question asks for it: "6" under "CTC (in LPA)", "600000" in a number box.
+
+    ``label`` is normalised. Nothing is converted: a question in another currency or period (USD, monthly)
+    than the amount is left for the user. ``text`` is the answer when no amount is known.
+    """
+    if pay is None or pay.minimum is None:
+        return text or None
+    named = {"inr" if c in ("rupees", "rs") else c for c in _CURRENCY_WORDS.findall(label)}
+    lakhs = bool(_IN_LAKHS.search(label))
+    if lakhs:
+        named.add("inr")
+    if named and named != {pay.currency.lower()}:
+        return None
+    asked = [period for period, words in _PERIOD_WORDS.items() if words.search(label)]
+    if (lakhs and not asked and pay.period is not SalaryPeriod.YEAR) or (asked and asked != [pay.period]):
+        return None
+    if lakhs:
+        return f"{pay.minimum / _LAKH:g}"
+    if field_type == "number":
+        return f"{pay.minimum:.0f}"
+    return f"{pay.minimum:.0f} {pay.currency} per {pay.period.value}"
+
+
+def notice_text(days: int) -> str:
+    """A notice period as a form answer: "Immediately" or "30 days" (``to_date`` reads both)."""
+    return "Immediately" if days == 0 else f"{days} days"
+
+
+def notice_answer(days: int, label: str, field_type: FieldType, options: tuple[str, ...] = ()) -> str | None:
+    """The notice period in the unit the question asks ("in days", "in months"); None when it does not divide.
+
+    A list may count days ("30 days") or months ("1 Month"): only an option reading exactly so is picked.
+    """
+    if options:
+        spoken = [notice_text(days), f"{days} day"]
+        if days == 0:
+            spoken += ["Immediate", "Immediate joiner", "No notice"]
+        elif days % 30 == 0:
+            spoken += [f"{days // 30} month", f"{days // 30} months"]
+        return next((hit for text in spoken if (hit := exact_option(options, text))), None)
+    for unit, size, step in (("month", 30, 15), ("week", 7, 7)):  # 45 days is 1.5 months; 10 is no weeks
+        if re.search(rf"\b{unit}s?\b", label):
+            return f"{days / size:g}" if days % step == 0 else None
+    if re.search(r"\bdays?\b", label) or field_type == "number":
+        return str(days)
+    return notice_text(days)
 
 
 def _named_countries(label: str) -> frozenset[str]:

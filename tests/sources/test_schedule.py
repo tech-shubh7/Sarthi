@@ -1,3 +1,4 @@
+import random
 import sqlite3
 from datetime import timedelta
 from typing import Any
@@ -13,7 +14,9 @@ from sarthi.queue.tasks import PermanentError, Priority, RetryableError, TaskQue
 from sarthi.sources.base import SearchQuery
 from sarthi.sources.ingest import Ingestor
 from sarthi.sources.schedule import (
+    JITTER,
     MAX_LOOK_BACK_HOURS,
+    MIN_WAIT,
     Planned,
     SourceScheduler,
     look_back_hours,
@@ -24,6 +27,20 @@ from tests.conftest import FakeClock
 from tests.matching.conftest import NOW, make_job, make_profile
 
 HOUR = timedelta(hours=1)
+
+
+class FixedDrift(random.Random):
+    """Every jitter draw is the same offset (0: exact intervals, as the older tests expect)."""
+
+    def __init__(self, offset: float = 0.0) -> None:
+        super().__init__(0)
+        self.offset = offset
+        self.draws = 0
+
+    def uniform(self, a: float, b: float) -> float:
+        assert (a, b) == (-JITTER, JITTER)
+        self.draws += 1
+        return self.offset
 
 
 def state(last_ok: str | None, last_checked: str | None = None, failures: int = 0) -> SourceState:
@@ -86,11 +103,19 @@ class FakeSource:
 
 @pytest.fixture
 def make_scheduler(conn: sqlite3.Connection, job_store: JobStore, queue: TaskQueue, clock: FakeClock) -> Any:
-    def build(sources: list[tuple[FakeSource, str]], profile: Profile | None) -> SourceScheduler:
+    def build(
+        sources: list[tuple[FakeSource, str]], profile: Profile | None, rng: random.Random | None = None
+    ) -> SourceScheduler:
         states = SourceStateStore(conn, clock=clock)
         planned = [Planned(source, kind, HOUR) for source, kind in sources]  # type: ignore[arg-type]
         return SourceScheduler(
-            planned, Ingestor(job_store, queue, states), states, queue, lambda: profile, clock=clock
+            planned,
+            Ingestor(job_store, queue, states),
+            states,
+            queue,
+            lambda: profile,
+            clock=clock,
+            rng=rng or FixedDrift(),
         )
 
     return build
@@ -203,3 +228,73 @@ async def test_catchup_window_is_clamped(make_scheduler: Any, asked: int, used: 
     scheduler = make_scheduler([(source, "company")], None)
     await scheduler.handle_catchup(TaskRecord(1, "catchup", "x", {"hours": asked}, 1))
     assert source.queries[0].hours_old == used
+
+
+# ---- jitter (2026-11-29): polls drift instead of running on exact clockwork ----
+
+
+@pytest.mark.parametrize(("offset", "due_after"), [(JITTER, 1.15 * 3600), (-JITTER, 0.85 * 3600)])
+async def test_a_wait_drifts_within_its_bound(
+    make_scheduler: Any, clock: FakeClock, offset: float, due_after: float
+) -> None:
+    source = FakeSource("greenhouse:acme", [])
+    scheduler = make_scheduler([(source, "company")], None, FixedDrift(offset))
+    await scheduler.handle(TaskRecord(1, "source_check", source.name, {}, 1))
+    clock.advance(due_after - 1)
+    assert scheduler.tick() == 0
+    clock.advance(1)
+    assert scheduler.tick() == 1
+
+
+async def test_the_drift_is_drawn_once_per_check(make_scheduler: Any, clock: FakeClock) -> None:
+    source = FakeSource("greenhouse:acme", [])
+    drift = FixedDrift(0.1)
+    scheduler = make_scheduler([(source, "company")], None, drift)
+    await scheduler.handle(TaskRecord(1, "source_check", source.name, {}, 1))
+    for _ in range(30):  # many ticks before it is due: one draw, so no tick gets a luckier early time
+        clock.advance(60)
+        scheduler.tick()
+    assert drift.draws == 1
+    clock.advance(3600)
+    await scheduler.handle(TaskRecord(1, "source_check", source.name, {}, 1))  # a new check: a new draw
+    scheduler.tick()
+    assert drift.draws == 2
+
+
+async def test_drift_never_goes_below_the_floor(
+    conn: sqlite3.Connection, job_store: JobStore, queue: TaskQueue, clock: FakeClock
+) -> None:
+    states = SourceStateStore(conn, clock=clock)
+    source = FakeSource("feed:fast", [])
+    tiny = Planned(source, "feed", timedelta(seconds=10))  # type: ignore[arg-type]
+    scheduler = SourceScheduler(
+        [tiny], Ingestor(job_store, queue, states), states, queue, lambda: None, clock=clock,
+        rng=FixedDrift(-JITTER),
+    )  # fmt: skip
+    await scheduler.handle(TaskRecord(1, "source_check", source.name, {}, 1))
+    clock.advance(MIN_WAIT.total_seconds() - 1)
+    assert scheduler.tick() == 0
+    clock.advance(1)
+    assert scheduler.tick() == 1
+
+
+def test_a_real_random_drift_stays_in_bounds_and_repeats_with_a_seed(
+    make_scheduler: Any, clock: FakeClock
+) -> None:
+    sources = [(FakeSource(f"greenhouse:c{n}", []), "company") for n in range(20)]
+    checked = clock.now.isoformat()
+
+    def due_after_minutes(seed: int) -> list[int]:
+        scheduler = make_scheduler(sources, None, random.Random(seed))
+        found = []
+        for source, _ in sources:
+            state = SourceState(source.name, True, checked, checked, 0, None)
+            planned = scheduler.planned[source.name]
+            minutes = next(m for m in range(200) if scheduler._due(planned, state, clock.now + m * MIN_WAIT))
+            found.append(minutes)
+        return found
+
+    first = due_after_minutes(7)
+    assert first == due_after_minutes(7)  # the same seed, the same drift
+    assert all(51 <= m <= 69 for m in first)  # 60 min +-15%, rounded up to the minute
+    assert len(set(first)) > 1  # and it does drift

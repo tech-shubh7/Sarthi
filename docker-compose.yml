@@ -1,7 +1,12 @@
 #   cp .env.example .env        # then add one AI key (a free Gemini, Groq or OpenRouter key is enough)
+#   docker compose pull         # the ready-made image from ghcr.io, about a minute
 #   docker compose up -d        # Sarthi; open http://127.0.0.1:8765 (README: profile, then Telegram)
 #   docker compose logs -f sarthi
 # After changing .env, run `docker compose up -d` again: `restart` keeps the old settings.
+# To update: `git pull`, then `docker compose pull && docker compose up -d`.
+# To build the image yourself instead (10 to 30 minutes): `docker compose up -d --build`.
+# On Linux, put SARTHI_UID=<output of id -u> and SARTHI_GID=<output of id -g> in .env when they are not 1000,
+# so Sarthi can write the data folder you own.
 #
 # A local AI model, optional (needs ~2 GB of free memory):
 #   docker compose --profile ollama up -d
@@ -9,8 +14,17 @@
 #   and list "ollama/qwen2.5:1.5b" in SARTHI_LLM_QUALITY_MODELS in .env
 services:
   sarthi:
+    # The prebuilt image (.github/workflows/docker-image.yml) unless SARTHI_IMAGE names another. With both
+    # `image` and `build`, Compose would build a missing image by default; `missing` pulls it first, and still
+    # builds when the pull fails (offline, or before the image is published). `--build` always builds, and the
+    # result takes this name until the next `docker compose pull`. (2026-11-29)
+    image: "${SARTHI_IMAGE:-ghcr.io/tech-shubh7/sarthi:latest}"
     build: .
-    image: "${SARTHI_IMAGE:-sarthi:local}"
+    pull_policy: missing
+    # The user that owns ./data on this computer, so Linux needs no chown (Docker Desktop on Windows and Mac
+    # maps ownership itself). The image only needs its files readable and HOME (below) writable, which holds
+    # for any id; 1000 is the image's own user. (2026-11-29)
+    user: "${SARTHI_UID:-1000}:${SARTHI_GID:-1000}"
     init: true # a real PID 1: docker stop reaches Sarthi, which hands its tasks back
     restart: unless-stopped
     env_file:
@@ -19,6 +33,7 @@ services:
     stop_grace_period: 45s
     environment:
       SARTHI_DATA_DIR: /app/data
+      HOME: /home/sarthi # an id with no account in the image would otherwise get HOME=/, which is read-only
       SARTHI_DASHBOARD_PORT: "8765"
       SARTHI_DASHBOARD_HOST: "0.0.0.0" # inside the container; published below to this computer only
       SARTHI_HOST_DASHBOARD_PORT: "${SARTHI_HOST_DASHBOARD_PORT:-8765}" # only to show the right address in the log
@@ -31,7 +46,8 @@ services:
     read_only: true # only /app/data (and the scratch folders below) can be written
     tmpfs:
       - /tmp
-      - /home/sarthi:uid=1000,gid=1000,mode=700 # owned by the app user (Docker's default is root-only)
+      # owned by the app user (Docker's default is root-only)
+      - "/home/sarthi:uid=${SARTHI_UID:-1000},gid=${SARTHI_GID:-1000},mode=700"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/', timeout=3).close()"]
       interval: 15s

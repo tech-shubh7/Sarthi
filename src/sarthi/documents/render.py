@@ -17,7 +17,6 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-import typst
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
@@ -27,6 +26,10 @@ from sarthi.profile.master import MasterResume
 MAX_RESUME_PAGES = 2
 LETTER_PAPER_COUNTRIES = frozenset({"US", "CA", "MX", "PH"})  # the rest of the world uses A4
 _TEMPLATES = resources.files("sarthi.documents") / "templates"
+BLOCKED = (
+    "making PDFs needs Typst, which Windows Smart App Control blocked: "
+    "run Sarthi in WSL or Docker, or turn Smart App Control off"
+)
 
 
 class RenderError(RuntimeError):
@@ -62,6 +65,13 @@ def resume_data(master: MasterResume, paper: str) -> dict[str, Any]:
 
 
 def _compile(template: str, data: dict[str, Any]) -> bytes:
+    # Imported here, not at the top (2026-11-29): Windows Smart App Control blocks Typst's compiled module
+    # ("An Application Control policy has blocked this file"), and at the top that stopped all of Sarthi from
+    # starting. Here only making a PDF fails, with a message that says what to do.
+    try:
+        import typst  # noqa: PLC0415
+    except (ImportError, OSError) as error:
+        raise RenderError(f"{template}: {BLOCKED} ({type(error).__name__}: {str(error)[:200]})") from None
     source = (_TEMPLATES / template).read_bytes()
     try:
         result = typst.compile(source, sys_inputs={"data": json.dumps(data, ensure_ascii=False)})
