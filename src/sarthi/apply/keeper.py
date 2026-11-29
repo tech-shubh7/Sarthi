@@ -18,7 +18,11 @@ import contextlib
 import itertools
 import json
 import logging
+import shutil
+import sqlite3
+import tempfile
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +31,60 @@ import websockets
 log = logging.getLogger(__name__)
 
 KEEP_DAYS = 30
+PROFILE_DIR = "browser-profile"
+# The cookie a site drops when you are really signed in (not a tracking cookie). If one of these is on disk
+# and not expired, you are logged in there: a "sign in to apply" wall is then a bot check, not a real logout.
+_AUTH_COOKIES: dict[str, frozenset[str]] = {
+    "linkedin.com": frozenset({"li_at"}),
+    "naukri.com": frozenset({"nauk_at", "nauk_rt", "nkap", " nk_at"}),
+    "shine.com": frozenset({"ppid", "sessionid"}),
+    "indeed.com": frozenset({"CTK", "SHOE", "PPID"}),
+    "instahyre.com": frozenset({"sessionid"}),
+    "foundit.in": frozenset({"sessionid", "MYMI"}),
+}
+_CHROME_EPOCH = datetime(1601, 1, 1, tzinfo=UTC)
+
+
+def has_login_cookie(data_dir: Path, host: str) -> bool:
+    """Whether the browser profile holds a live login cookie for ``host`` (so the user is signed in there).
+
+    False for a site Sarthi has no known auth cookie for (it then behaves as before: the user is asked to log
+    in). Reads a copy of Chromium's cookie file (only names, host and expiry, never the encrypted values), so
+    it is safe to call while the browser is open.
+    """
+    domain = site_domain(host)
+    names = _AUTH_COOKIES.get(domain)
+    if not names:
+        return False
+    source = data_dir / PROFILE_DIR / "Default" / "Cookies"
+    if not source.is_file():
+        source = data_dir / PROFILE_DIR / "Default" / "Network" / "Cookies"
+    if not source.is_file():
+        return False
+    now_chrome = int((datetime.now(UTC) - _CHROME_EPOCH).total_seconds() * 1_000_000)
+    wanted = {n.strip().lower() for n in names}
+    tmp = Path(tempfile.mkdtemp()) / "cookies.db"
+    try:
+        shutil.copy(source, tmp)
+        conn = sqlite3.connect(tmp)
+        try:
+            rows = conn.execute("SELECT name, host_key, expires_utc, is_persistent FROM cookies").fetchall()
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error):
+        return False
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+            tmp.parent.rmdir()
+    for name, host_key, expires, persistent in rows:
+        if str(name).strip().lower() not in wanted or not belongs(str(host_key), domain):
+            continue
+        if not persistent or not expires or int(expires) > now_chrome:
+            return True  # a session cookie (kept for 30 days) or one not yet expired
+    return False
+
+
 CHECK_EVERY_S = 1.0  # a user may close the window a moment after the site signs them in
 PORT_FILE = (
     "DevToolsActivePort"  # Chromium writes "<port>\n<browser path>" here for --remote-debugging-port=0

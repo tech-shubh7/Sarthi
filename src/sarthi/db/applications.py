@@ -128,15 +128,6 @@ class ApplicationStore:
             row["submitted_at"],
         )
 
-    def waiting_for_user(self, limit: int = 30) -> list[ApplicationRecord]:
-        """Applications the user finishes themselves (handed over, or filled and waiting), newest first."""
-        rows = self._conn.execute(
-            "SELECT * FROM application WHERE status IN ('needs_human', 'filled') "
-            "ORDER BY updated_at DESC LIMIT ?",
-            (limit,),
-        )
-        return [self._record(row) for row in rows]
-
     def sent(self) -> list[ApplicationRecord]:
         """Every application that went out (Sarthi submitted it or the user applied themselves)."""
         rows = self._conn.execute(
@@ -174,6 +165,17 @@ class ApplicationStore:
         row = self._conn.execute(
             "SELECT 1 FROM application WHERE site = ? AND status = 'needs_human' AND updated_at >= ?"
             " AND (detail LIKE '%blocks automated browsers%' OR detail LIKE '%firewall%') LIMIT 1",
+            (site, to_iso(since)),
+        ).fetchone()
+        return row is not None
+
+    def login_wall_since(self, site: str, since: datetime) -> bool:
+        """True when ``site`` already showed a sign-in wall since ``since`` (its other jobs stay quiet)."""
+        if not site:
+            return False
+        row = self._conn.execute(
+            "SELECT 1 FROM application WHERE site = ? AND status = 'needs_human' AND updated_at >= ?"
+            " AND (detail LIKE '%sign-in check%' OR detail LIKE '%shows you as signed out%') LIMIT 1",
             (site, to_iso(since)),
         ).fetchone()
         return row is not None

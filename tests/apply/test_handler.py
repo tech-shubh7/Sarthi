@@ -2,12 +2,14 @@
 
 import sqlite3
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from sarthi.apply.adapters import FillError, PostingClosedError
+from sarthi.apply.agent import LoginWallError
 from sarthi.apply.engine import EnginePausedError, FillResult, SubmitResult
 from sarthi.apply.handler import Applier, needs_login, site_of
 from sarthi.apply.linkedin import LimitReachedError, LoginNeededError
@@ -432,10 +434,27 @@ async def test_the_tailored_resume_comes_before_applying(
     assert engine.filled == []
 
 
+def write_login_cookie(data_dir: Path, host: str, name: str, *, days: int = 365) -> None:
+    """A minimal Chromium cookie file with one live auth cookie, as ``keeper.has_login_cookie`` reads it."""
+    folder = data_dir / "browser-profile" / "Default"
+    folder.mkdir(parents=True, exist_ok=True)
+    expires = int(
+        ((datetime.now(UTC) + timedelta(days=days)) - datetime(1601, 1, 1, tzinfo=UTC)).total_seconds()
+        * 1_000_000
+    )
+    conn = sqlite3.connect(folder / "Cookies")
+    conn.execute(
+        "CREATE TABLE cookies (name TEXT, host_key TEXT, expires_utc INTEGER, is_persistent INTEGER)"
+    )
+    conn.execute("INSERT INTO cookies VALUES (?, ?, ?, 1)", (name, host, expires))
+    conn.commit()
+    conn.close()
+
+
 async def test_a_missing_login_tells_the_user_how_to_log_in(
     conn: sqlite3.Connection, job_store: JobStore, queue: TaskQueue, tmp_path: Path, clock: FakeClock
 ) -> None:
-    job_id = job_at(job_store, "https://www.linkedin.com/jobs/view/1")
+    job_id = job_at(job_store, "https://www.linkedin.com/jobs/view/1")  # no browser profile: not logged in
     engine = FakeEngine(
         LoginNeededError("LinkedIn needs you to log in once: run `uv run sarthi login linkedin`")
     )
@@ -444,7 +463,39 @@ async def test_a_missing_login_tells_the_user_how_to_log_in(
     )
     result = payload(queue, names.APPLY_RESULT)
     assert result["outcome"] == "needs_human"
-    assert "sarthi login linkedin" in result["detail"]
+    assert "signed out" in result["detail"] and "/login" in result["detail"]
+
+
+async def test_a_sign_in_wall_with_a_saved_login_does_not_say_log_in_again(
+    conn: sqlite3.Connection, job_store: JobStore, queue: TaskQueue, tmp_path: Path, clock: FakeClock
+) -> None:
+    write_login_cookie(tmp_path, ".www.linkedin.com", "li_at")  # the real login cookie is on disk
+    job_id = job_at(job_store, "https://www.linkedin.com/jobs/view/1")
+    engine = FakeEngine(LoginNeededError("LinkedIn needs you to log in once"))
+    await applier(conn, job_store, queue, tmp_path, engine, clock).handle_apply(
+        TaskRecord(1, names.APPLY, job_id, {}, 1)
+    )
+    result = payload(queue, names.APPLY_RESULT)
+    detail = result["detail"]
+    assert "login is saved" in detail and "by hand" in detail
+    assert "/login" not in detail and "signed out" not in detail  # never told to log in again
+
+
+async def test_a_sites_sign_in_wall_is_announced_once_not_for_every_job(
+    conn: sqlite3.Connection, job_store: JobStore, queue: TaskQueue, tmp_path: Path, clock: FakeClock
+) -> None:
+    first = job_at(job_store, "https://www.shine.com/jobs/1", title="Backend Engineer", company="Alpha")
+    second = job_at(job_store, "https://www.shine.com/jobs/2", title="Node Developer", company="Beta")
+    engine = FakeEngine(LoginWallError("Shine: sign in to apply"))
+    engine.walks = True  # the application browser tries the form (and hits the sign-in wall)
+    worker = applier(conn, job_store, queue, tmp_path, engine, clock)
+    await worker.handle_apply(TaskRecord(1, names.APPLY, first, {}, 1))
+    await worker.handle_apply(TaskRecord(2, names.APPLY, second, {}, 1))
+    assert queue.claim([names.APPLY_RESULT]) is not None  # the first job tells the user...
+    assert queue.claim([names.APPLY_RESULT]) is None  # ...the second does not nag again
+    store = ApplicationStore(conn, clock=clock)
+    assert store.get(first).status is ApplicationStatus.NEEDS_HUMAN  # type: ignore[union-attr]
+    assert store.get(second).status is ApplicationStatus.NEEDS_HUMAN  # type: ignore[union-attr]
 
 
 async def test_the_sites_own_daily_limit_waits(

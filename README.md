@@ -316,29 +316,13 @@ with a count in the sidebar:
 | What happened | What you do |
 |---|---|
 | **A CAPTCHA** ("I'm not a robot") | Press **Finish it myself**. The filled form opens in a window on your computer. Solve the CAPTCHA, press Submit there, and close the window |
-| **The site blocks automated browsers**: a "Request blocked" or "Verify you are human" page (often Indeed and Naukri) | The job moves to **Apply yourself**. Open it in your own browser and let the **Sarthi browser extension** fill the form (below), or use its **Quick apply kit** to copy your details. Then press **I applied** |
-| **The site needs its own account** (Workday and similar) | The same: **Apply yourself**, with the extension or the Quick apply kit |
+| **The site blocks automated browsers**: a "Request blocked" or "Verify you are human" page (often Indeed and Naukri) | The job moves to **Apply yourself**. Open its **Quick apply kit**: the job link, your resume and letter to download, and your details and saved answers to copy. Apply in your own browser, then press **I applied** |
+| **The site needs its own account** (Workday and similar) | The same: **Apply yourself**, with the Quick apply kit |
 | **You were logged out** of a job site | **Login needed**: log in once. Every job waiting for that site continues |
 | **No confirmation after Submit** | **Verify submission**: check the site or your email before you try again |
 
 Sarthi never solves CAPTCHAs, never hides that it is a program, and never tries to get around a site's
 protection.
-
-### The browser extension: apply yourself in seconds
-
-For the jobs Sarthi cannot send, the Sarthi extension (Chrome, Edge, Brave) fills the application form you
-have open in your own browser: your details, your saved answers, and that job's tailored resume and cover
-letter. You check it and press the site's own **Submit**; the extension never submits.
-
-1. **Settings → Browser extension → Download the extension**, unzip it, open `chrome://extensions`, turn on
-   *Developer mode*, press *Load unpacked* and pick the folder.
-2. Press **Show a pairing code** on that page and type the code into the extension once.
-3. On an application form, click the Sarthi icon → **Fill this form**. Filled fields get a green outline.
-   Answer what only you can, press the site's Submit, then **I submitted it**: Sarthi records the
-   application and keeps your new answers for the next forms (never passwords or codes).
-
-The extension talks only to your Sarthi on this computer, with a key from the pairing. It can touch a page
-only when you click it there.
 
 ## AI models and what they cost
 

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from sarthi.apply import adapters, linkedin, naukri, redirects
+from sarthi.apply import adapters, keeper, linkedin, naukri, redirects
 from sarthi.apply.adapters import FillError, PostingClosedError
 from sarthi.apply.agent import LoginWallError
 from sarthi.apply.engine import (
@@ -65,6 +65,7 @@ BOARD_MANUAL = (
 LIMIT_WAIT_S = 6 * 3600
 PAUSED_WAIT_S = 60  # a browser window (a login, a form finished by hand) holds the profile
 DAY = timedelta(days=1)
+LOGIN_WALL_COOLDOWN = timedelta(hours=3)  # one "sign in" notice per site, not one for every queued job
 
 
 def site_of(url: str) -> str:
@@ -185,6 +186,35 @@ class Applier:
     def _hand_over(self, job_id: str, url: str, why: str) -> None:
         self.applications.record(job_id, ApplicationStatus.NEEDS_HUMAN, site=site_of(url), detail=why)
         self._result(job_id, "needs_human", why, url=url)
+
+    @staticmethod
+    def _login_detail(site: str, *, logged_in: bool) -> str:
+        """Why this job needs the user — honest about whether their login is still saved."""
+        if logged_in:
+            # The auth cookie is there, so this is a bot check on this one page, not a real logout: never
+            # send the user to log in to the whole site again (2026-11-29).
+            return (
+                f"{site} showed a sign-in check this time, but your login is saved — apply this one by hand. "
+                "You do not need to log in again; Sarthi keeps trying the others."
+            )
+        return (
+            f"{site} shows you as signed out. Log in once in Settings > Job-site logins (or /login in "
+            "Telegram): it keeps the site's session, never your password. Then tap Apply again."
+        )
+
+    def _login_wall(self, job_id: str, url: str) -> None:
+        """A site wanted a sign-in before applying: hand this job over, but tell the user only once per site.
+
+        When a saved login cookie is still there, the wall is a bot check, not a logout, and the user is told
+        so (no "log in again"). Repeat jobs for the same site within the cooldown are handed over quietly.
+        """
+        site = site_of(url)
+        quiet = self.applications.login_wall_since(site, self._clock() - LOGIN_WALL_COOLDOWN)
+        logged_in = keeper.has_login_cookie(self.data_dir, site)
+        why = self._login_detail(site, logged_in=logged_in)
+        self.applications.record(job_id, ApplicationStatus.NEEDS_HUMAN, site=site, detail=why)
+        if not quiet:  # the first job on this site tells the user; the rest are silent
+            self._result(job_id, "needs_human", why, url=url)
 
     def _relative(self, path: Path | None) -> str:
         if path is None:
@@ -336,7 +366,7 @@ class Applier:
             return "Workday forms need your own Workday account for this employer."
         return ""
 
-    async def _fill(  # noqa: PLR0911  (each way a fill can stop)
+    async def _fill(  # noqa: PLR0911, PLR0912  (each way a fill can stop)
         self, job_id: str, url: str, ctx: FormContext
     ) -> tuple[FillResult, str, bool] | None:
         """Fill the form at ``url`` with the guards; None when the job was handed over instead.
@@ -366,11 +396,14 @@ class Applier:
                 url = error.url
             except LimitReachedError:
                 raise DeferError(LIMIT_WAIT_S) from None  # the site's own daily limit: later, not by hand
-            except LoginNeededError as error:
-                self._hand_over(job_id, url, str(error))
+            except LoginNeededError:
+                self._login_wall(job_id, url)
                 return None
             except LoginWallError as error:
-                self._hand_over(job_id, url, login_help(error))
+                if error.account:  # a new account must be made: no saved login helps
+                    self._hand_over(job_id, url, login_help(error))
+                else:
+                    self._login_wall(job_id, url)
                 return None
             except EnginePausedError:
                 raise DeferError(PAUSED_WAIT_S) from None

@@ -54,13 +54,10 @@ from sarthi.db.replies import ReplyStore
 from sarthi.db.source_state import SourceStateStore
 from sarthi.db.tasks import TaskRecord, TaskStore
 from sarthi.documents.handler import DocumentMaker
-from sarthi.extension import ExtensionService
-from sarthi.jobs.forms import FormField
 from sarthi.matching.decide import Thresholds
 from sarthi.matching.handler import LOGIC_VERSION, Matcher, match_version
 from sarthi.matching.learning import RECENT as LEARN_FROM
 from sarthi.matching.learning import learned_thresholds
-from sarthi.profile.assist import AssistFill
 from sarthi.profile.master import load_master, master_path
 from sarthi.profile.models import Profile
 from sarthi.profile.original import keep_original
@@ -82,7 +79,7 @@ from sarthi.tracking.account import MailSetup, current_mailbox, current_setup, s
 from sarthi.tracking.handler import STATUS_KEY as MAIL_STATUS_KEY
 from sarthi.tracking.handler import Mailbox, ReplyTracker
 from sarthi.tracking.mail import MailError, count_messages
-from sarthi.web.actions import Controls, ExtensionJobs, MailSettings, MatchBatch, Pending
+from sarthi.web.actions import Controls, MailSettings, MatchBatch, Pending
 from sarthi.web.server import NoFreePortError, make_server
 from sarthi.web.sources_view import SiteMap
 
@@ -133,57 +130,6 @@ class WebActions:
         """Act on ``app``'s stores, queue and bot."""
         self._app = app
         self._path = profile_path(app.settings.data_dir)
-        applier = app.applier
-        self._extension = ExtensionService(
-            state=app.bot.chats,
-            jobs=applier.jobs,
-            documents=applier.documents,
-            answers=applier.answers,
-            applications=applier.applications,
-            queue=app.queue,
-            load_profile=self.profile,
-            mark_applied=self.mark_applied,
-            data_dir=app.settings.data_dir,
-            clock=app.clock,
-        )
-
-    # ---- the browser extension (sarthi.extension) ----
-
-    def extension_code(self) -> str:
-        """A one-time pairing code."""
-        return self._extension.code()
-
-    def pair_extension(self, code: str) -> str | None:
-        """The extension's key for a right code."""
-        return self._extension.pair(code)
-
-    def extension_allowed(self, key: str) -> bool:
-        """Whether this is the paired extension's key."""
-        return self._extension.allowed(key)
-
-    def extension_jobs(self, url: str) -> ExtensionJobs:
-        """The job at ``url`` and the ones waiting for the user."""
-        return self._extension.jobs_for(url)
-
-    def extension_scan_config(self, url: str) -> dict[str, str]:
-        """The form scanner's selectors for ``url``."""
-        return self._extension.scan_config(url)
-
-    def extension_fill(self, job_id: str, fields: list[FormField]) -> AssistFill | None:
-        """What to fill into the form."""
-        return self._extension.fill(job_id, fields)
-
-    def extension_file(self, job_id: str, kind: str) -> Path | None:
-        """This job's tailored resume or letter."""
-        return self._extension.file(job_id, kind)
-
-    def extension_applied(self, job_id: str, given: list[tuple[str, str]]) -> bool:
-        """The user submitted it in their browser."""
-        return self._extension.applied(job_id, given)
-
-    def extension_package(self) -> bytes:
-        """The extension as a .zip."""
-        return self._extension.package()
 
     def profile(self) -> Profile | None:
         """The saved profile."""
