@@ -425,8 +425,10 @@ any kind of job. The tests include profiles from many countries, and from nursin
 design, trades and more. How many jobs you get depends on your country. LinkedIn, Indeed, Freehire and the
 company snapshot cover most of the world.
 
-**How do I update Sarthi?** Run `git pull`. Then, with Docker, run `docker compose up -d --build`. Without
-Docker, run `uv sync` and start Sarthi again. Your `data` folder is kept.
+**How do I update Sarthi?** Run `git pull`. Then, with Docker, run `docker compose pull` and
+`docker compose up -d` (about a minute; a new image is published after every change). If you build it
+yourself, run `docker compose up -d --build` instead. Without Docker, run `uv sync` and start Sarthi again.
+Your `data` folder is kept.
 
 ## Contributing
 
