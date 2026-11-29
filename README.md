@@ -108,7 +108,8 @@ Open `.env` in any text editor. Paste your AI key after the `=` on its line, for
 `SARTHI_GEMINI_API_KEY=your-key`, and save. Then:
 
 ```bash
-docker compose up -d      # the first start builds Sarthi: 10 to 30 minutes and about 4 GB
+docker compose pull       # gets the ready-made image: about a minute
+docker compose up -d
 ```
 
 Open **http://127.0.0.1:8765** in your browser. That is Sarthi's dashboard.
@@ -116,15 +117,15 @@ Open **http://127.0.0.1:8765** in your browser. That is Sarthi's dashboard.
 - To stop it, run `docker compose down`. Your data stays in the `data` folder.
 - After you change `.env`, run `docker compose up -d` again. A plain `restart` does not re-read `.env`.
 - Under Docker, login windows for job sites open at **http://127.0.0.1:6080**.
-- On Linux the container runs as user id 1000. If `id -u` prints another number, run
-  `sudo chown -R 1000:1000 data` once.
+- Prefer to build it yourself instead of pulling? Run `docker compose up -d --build` (10 to 30 minutes,
+  about 4 GB).
+- On Linux the container runs as user id 1000 by default. If `id -u` prints another number, set
+  `SARTHI_UID` and `SARTHI_GID` to it in `.env` (no `chown` needed).
 
 ### Option B: Without Docker
 
 You need [Python 3.12](https://www.python.org/downloads/) and
-[uv](https://docs.astral.sh/uv/getting-started/installation/). On **Windows**, install
-[WSL](https://learn.microsoft.com/windows/wsl/install) (Ubuntu) and run these commands inside it. Login
-windows still open on your Windows desktop.
+[uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```bash
 git clone https://github.com/tech-shubh7/Sarthi.git
@@ -139,6 +140,13 @@ uv run sarthi run                      # leave this running
 Open **http://127.0.0.1:8765**. Stop Sarthi with **Ctrl+C**. After you change `.env`, stop it and run
 `uv run sarthi run` again. `uv run sarthi --help` lists every command.
 
+**On Windows**, the commands above work directly in PowerShell: no WSL needed. If Windows blocks a program
+Sarthi installs ("An Application Control policy has blocked this file" — this is Smart App Control), Sarthi
+still starts; only the company-pages catalog and making PDF resumes won't work, and the Sources page and the
+error message say so. To get everything working, use Option A (Docker) or
+[WSL](https://learn.microsoft.com/windows/wsl/install) (Ubuntu) instead; login windows still open on your
+Windows desktop either way.
+
 ## First-time setup, step by step
 
 1. **Add your profile.** On the dashboard, go to **Settings → Profile** and fill in:
@@ -146,7 +154,10 @@ Open **http://127.0.0.1:8765**. Stop Sarthi with **Ctrl+C**. After you change `.
    - the job titles you want (for example *Backend Engineer, Python Developer*) and your skills, as they
      appear on your resume;
    - the country you live in, whether you want remote work, and any other countries you would move to;
-   - your years of work experience (0 for a fresher) and, if you like, a minimum salary.
+   - your years of work experience (0 for a fresher) and, if you like, a minimum salary;
+   - *optional:* your **current CTC** and **notice period** (days, and whether it is negotiable). Sarthi
+     then fills in the "Current CTC", "Expected CTC" and "Notice period" questions on Indian forms (Naukri,
+     Darwinbox, Greenhouse/Lever) for you. Your expected CTC is your minimum salary above.
 
    Press **Save profile**. Prefer to be asked? Send `/setup` to the Telegram bot and upload your resume: it
    suggests job titles and skills for you to confirm.
@@ -166,7 +177,9 @@ Open **http://127.0.0.1:8765**. Stop Sarthi with **Ctrl+C**. After you change `.
    See [Applying and auto-apply](#applying-and-auto-apply).
 4. *(Optional)* **Connect Telegram.** Go to **Settings → Telegram** and press *Connect Telegram*. In
    Telegram, tap **Create** and then **Start**. Sarthi makes a bot that is yours alone. You do not need
-   @BotFather or a token ([how it works](deploy/telegram-connect/README.md)).
+   @BotFather or a token ([how it works](deploy/telegram-connect/README.md)). Prefer your own bot from
+   scratch? Message [@BotFather](https://t.me/BotFather), send `/newbot`, and put the token it gives you in
+   `SARTHI_TELEGRAM_BOT_TOKEN` in `.env` instead — no traffic then goes through Sarthi's connector at all.
 5. *(Optional)* **Track replies.** Go to **Settings → Email**. Enter your mail server and an *app
    password*, not your normal password. For Gmail, make one at
    [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords). Press *Test connection*.
