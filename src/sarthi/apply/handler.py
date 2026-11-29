@@ -299,7 +299,9 @@ class Applier:
             return
         result, url, board = filled  # url: where the form is (a board job's company site, when it went on)
         auto = self.chats is not None and self.chats.is_auto(task.key)
-        auto_refill = task.payload.get("auto_refill") is True and not board
+        # A re-fill after an expired submit sends itself again; on a job board only when the user allowed
+        # board auto-apply, the same gate as a first auto-submit (2026-11-29).
+        auto_refill = task.payload.get("auto_refill") is True and (not board or self.auto_on_boards())
         if auto and self.chats is not None:
             self.chats.set_auto(task.key, on=False)  # one try: whatever happens next, the user decides
         if result.blanks:
@@ -529,12 +531,16 @@ class Applier:
             # Expired means no click. Carry each authorization once and run all form checks again.
             auto = task.payload.get("auto") is True
             carried = not auto and not task.payload.get("approved")
+            # A job board (Shine, Naukri, LinkedIn) only auto-refills when the user allowed board auto-apply
+            # (SARTHI_AUTO_APPLY_JOB_BOARDS); otherwise its expired submit waits for the user, as before. This
+            # is what left filled Shine forms stuck instead of sending themselves (2026-11-29).
+            on_board = is_job_board(f"https://{site}")
             auto_refill = (
                 auto
                 and filled is not None
                 and filled.status is ApplicationStatus.FILLED
                 and not task.payload.get("auto_refill")
-                and not is_job_board(f"https://{site}")
+                and (not on_board or self.auto_on_boards())
             )
             self._result(task.key, "expired", outcome.detail, approved=carried, auto_refill=auto_refill)
             self.queue.enqueue(

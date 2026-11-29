@@ -785,6 +785,43 @@ async def test_automatic_refill_is_allowed_once(
         assert payload(queue, names.SUBMIT) == {"code": FILLED.code, "auto": True, "auto_refill": True}
 
 
+async def test_a_board_auto_submit_that_expires_refills_and_sends_itself(
+    conn: sqlite3.Connection, job_store: JobStore, queue: TaskQueue, tmp_path: Path, clock: FakeClock
+) -> None:
+    # A Shine (job board) auto-submit whose filled page expired must retry itself when the user turned board
+    # auto-apply on -- it used to fall back to "waiting for your Submit" and leave the form stuck (2026-11-29).
+    job_id = job_at(job_store, "https://www.shine.com/jobs/1")
+    engine = FakeEngine(FILLED, SubmitResult("expired", "The page closed before Submit."))
+    engine.walks = True
+    worker, _ = auto_applier(conn, job_store, queue, tmp_path, engine, clock)
+    worker.auto_on_boards = lambda: True
+    worker.applications.record(job_id, ApplicationStatus.FILLED, site="www.shine.com")
+    await worker.handle_submit(TaskRecord(1, names.SUBMIT, job_id, {"code": "OLD", "auto": True}, 1))
+    refill = queue.claim([names.APPLY])
+    assert refill is not None and refill.payload.get("auto_refill") is True  # it will send itself again
+    await worker.handle_apply(refill)
+    submit = queue.claim([names.SUBMIT])
+    assert submit is not None and submit.payload.get("auto_refill") is True
+    assert queue.claim([names.APPLY_PREVIEW]) is None  # not left waiting for a manual Submit
+
+
+async def test_a_board_auto_submit_expiry_still_waits_when_board_auto_apply_is_off(
+    conn: sqlite3.Connection, job_store: JobStore, queue: TaskQueue, tmp_path: Path, clock: FakeClock
+) -> None:
+    job_id = job_at(job_store, "https://www.shine.com/jobs/2")
+    engine = FakeEngine(FILLED, SubmitResult("expired", "The page closed before Submit."))
+    engine.walks = True
+    worker, _ = auto_applier(conn, job_store, queue, tmp_path, engine, clock)
+    worker.auto_on_boards = lambda: False  # board auto-apply off: the user confirms board submits
+    worker.applications.record(job_id, ApplicationStatus.FILLED, site="www.shine.com")
+    await worker.handle_submit(TaskRecord(1, names.SUBMIT, job_id, {"code": "OLD", "auto": True}, 1))
+    refill = queue.claim([names.APPLY])
+    assert refill is not None and refill.payload.get("auto_refill", False) is False
+    await worker.handle_apply(refill)
+    assert queue.claim([names.SUBMIT]) is None  # waits for the user instead
+    assert queue.claim([names.APPLY_PREVIEW]) is not None
+
+
 async def test_submit_checks_for_a_duplicate_role_after_filling(
     conn: sqlite3.Connection,
     job_store: JobStore,
