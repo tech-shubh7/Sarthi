@@ -10,11 +10,12 @@ import pytest
 
 from sarthi.jobs.models import EmploymentType, RemoteType, SalaryPeriod, Seniority
 from sarthi.jobs.normalize import complete
+from sarthi.jobs.requirements import min_years_required
 from sarthi.queue.tasks import PermanentError, RetryableError
 from sarthi.sources import web
 from sarthi.sources.base import SearchQuery
 from sarthi.sources.feeds import FEEDS, FeedSource
-from sarthi.sources.freehire import FreehireSource
+from sarthi.sources.freehire import FreehireSource, to_posting
 from sarthi.sources.hackernews import OPEN_ROLE, HackerNewsSource, parse_comment
 
 NOW = datetime(2026, 11, 20, 12, tzinfo=UTC)
@@ -558,3 +559,18 @@ def test_freehire_window_is_clamped() -> None:
     short = FreehireSource._params("x", SearchQuery(hours_old=1), 0)
     assert (long["open_within_days"], short["open_within_days"]) == ("30", "1")
     assert "countries" not in FreehireSource._params("x", SearchQuery(), 0)
+
+
+@pytest.mark.parametrize(
+    ("years", "needed"),
+    [(3, 3), (2.5, 2), (0, None), (None, None), ("3", None), (True, None), (99, None)],
+)
+def test_freehire_reads_its_own_years_asked(years: Any, needed: int | None) -> None:
+    # Freehire cuts the posting at ~1,000 characters, before "3+ years": its enrichment carries the years
+    # instead, and Sarthi's years rule must see them (2026-11-29).
+
+    enrichment = {"seniority": "mid"} | ({"experience_years_min": years} if years is not None else {})
+    job = freehire_job(1, enrichment=enrichment, description="<p>Build APIs in Python.</p>")
+    posting = to_posting(job)
+    assert min_years_required(posting.description) == needed
+    assert "Build APIs in Python." in posting.description

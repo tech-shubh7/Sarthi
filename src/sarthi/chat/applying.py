@@ -153,6 +153,19 @@ class ApplyingFlow:
         self.applications.record(job_id, ApplicationStatus.APPLIED_BY_USER, detail="applied by the user")
         self.chats.set_job_status(job_id, JobStatus.APPLIED)
 
+    def dismiss(self, job_id: str) -> None:
+        """The user won't apply ("Not a fit"): the job moves to Closed and nothing more is sent for it.
+
+        Skipped whatever it was before (an Apply too, unlike a tap's first-answer rule): a queued apply or
+        submit sees the skip and stops.
+        """
+        self.chats.set_state(PENDING + job_id, None)
+        self.chats.set_auto(job_id, on=False)
+        self.applications.record(
+            job_id, ApplicationStatus.FAILED, detail="Not applied: you said it is not a fit."
+        )
+        self.chats.set_job_status(job_id, JobStatus.SKIPPED)
+
     def cancel(self, job_id: str) -> None:
         """Drop the filled form; nothing is sent."""
         self.chats.set_state(PENDING + job_id, None)

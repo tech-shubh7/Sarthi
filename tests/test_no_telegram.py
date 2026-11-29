@@ -256,3 +256,18 @@ def test_notices_are_plain_text_and_only_the_newest_are_kept(conn: Any, clock: F
         store.add("x", f"n{n}", job_id="not-a-stored-job")
     kept = store.recent(KEEP)
     assert len(kept) == KEEP and kept[0].text == f"n{KEEP + 4}" and kept[0].job_id is None
+
+
+async def test_not_a_fit_closes_a_job_even_after_apply(sarthi: App) -> None:
+    """2026-11-29: a hand-over page had only "I applied"; a closed or wrong job had no way out."""
+    from sarthi.db.applications import ApplicationStatus  # noqa: PLC0415
+
+    web = WebActions(sarthi)
+    job_id = _job(sarthi)
+    sarthi.bot.choose(job_id, "apply")
+    assert web.dismiss(job_id)
+    assert sarthi.bot.chats.job_status(job_id) is JobStatus.SKIPPED
+    record = sarthi.bot.applying.applications.get(job_id)  # type: ignore[union-attr]
+    assert record is not None and record.status is ApplicationStatus.FAILED
+    assert "not a fit" in (record.detail or "")
+    assert not web.dismiss("no-such-job")

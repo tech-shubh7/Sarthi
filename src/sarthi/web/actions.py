@@ -114,6 +114,10 @@ class DashboardActions(Protocol):
         """Drop the filled form; nothing is sent. False when nothing is waiting."""
         ...
 
+    def dismiss(self, job_id: str) -> bool:
+        """The user won't apply ("Not a fit": closed, wrong, not worth it). False for an unknown job."""
+        ...
+
     # ---- without Telegram: questions, auto-apply's veto, site logins ----
 
     def answer_questions(self, job_id: str, answers: dict[str, str]) -> dict[str, str]:

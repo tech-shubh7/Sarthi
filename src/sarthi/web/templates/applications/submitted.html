@@ -1,4 +1,10 @@
 {% extends "applications/_list.html" %}
 {% from "_macros.html" import status_pill %}
-{% block step_title %}Status{% endblock %}
-{% block step %}{{ status_pill(r.status) }}{% endblock %}
+{% block step_title %}Sent by{% endblock %}
+{# Who sent it (2026-11-29: every row read "Submitted" or "You applied", so auto-applied jobs could not be
+   told apart). An auto-apply's detail starts with the robot mark the apply task writes. #}
+{% block step %}
+{% if r.status == 'submitted' and r.detail.startswith('🤖') %}<span class="pill ok">🤖 Auto-applied by Sarthi</span>
+{% elif r.status == 'submitted' %}<span class="pill ok">Sarthi, after your Submit</span>
+{% else %}<span class="pill ok">You (I applied)</span>{% endif %}
+{% endblock %}

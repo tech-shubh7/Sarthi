@@ -13,7 +13,8 @@
 {% macro open_job(r, caption) %}<a class="button small quiet" href="{{ r.url }}" target="_blank" rel="noopener noreferrer">{{ caption }}</a>{% endmacro %}
 
 {# "I applied": the user sent it on the site. #}
-{% macro applied(r) %}{% if can_edit %}{{ post(r, 'applied', 'I applied', 'ghost') }}{% endif %}{% endmacro %}
+{# "Not a fit" beside it: closed, wrong or not worth it; the job moves to Closed. #}
+{% macro applied(r) %}{% if can_edit %}{{ post(r, 'applied', 'I applied', 'ghost') }}{{ post(r, 'dismiss', 'Not a fit', 'quiet') }}{% endif %}{% endmacro %}
 
 {# The resume and cover letter Sarthi made for this job. #}
 {% macro docs(r) %}

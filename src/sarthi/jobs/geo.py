@@ -828,8 +828,13 @@ def title_countries(title: str) -> set[str]:
     return codes
 
 
-_LEVELLED = r"\b(?:engineer|developer|sde|swe|programmer|analyst|scientist|consultant)\s*[-\u2013(]?\s*"
-_NOT_YEARS = r"(?!\s*(?:[-\u2013+]|to\b|\(|years?\b|yrs?\b))"  # "Engineer 5-8 yrs" is years, not level 5
+_LEVELLED = (
+    r"\b(?:engineer|developer|sde|swe|sdet|fde|programmer|analyst|scientist|consultant|professional)"
+    r"\s*[-\u2013(]?\s*"
+)
+# "Engineer 5-8 yrs" and "Engineer 3 (5+ yrs)" are years, not a level. A dash before a word is not: "SDE 2 -
+# Backend" is level 2 (it was read as years and shown to a 1-year user, 2026-11-29).
+_NOT_YEARS = r"(?!\s*(?:[-\u2013]\s*\d|\+|to\b|\(\s*(?:\d|years?\b|yrs?\b)|years?\b|yrs?\b))"
 # "Staff" is a level above senior only in tech titles ("Staff Engineer", "Software Engineer, Staff"). Elsewhere it
 # names the ordinary post: a "Staff Nurse" or "Staff Accountant" is the entry grade, "Kitchen Staff" the workers.
 _TECH_WORD = (

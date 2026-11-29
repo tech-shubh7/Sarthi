@@ -252,6 +252,14 @@ class WebActions:
         flow.mark_applied(job_id)
         return True
 
+    def dismiss(self, job_id: str) -> bool:
+        """The user won't apply to this job: skipped (as matching learns it), any auto-apply ended."""
+        flow = self._app.bot.applying
+        if flow is None or self._app.bot.jobs.get(job_id) is None:
+            return False
+        flow.dismiss(job_id)
+        return True
+
     def cancel(self, job_id: str) -> bool:
         """Drop a waiting form."""
         flow = self._app.bot.applying

@@ -78,10 +78,23 @@ def to_posting(job: dict[str, Any]) -> JobPosting:
         "remote_type": remote,
         "remote_countries": countries if remote is RemoteType.REMOTE else frozenset(),
         "seniority": _SENIORITY.get(str(enrichment.get("seniority") or ""), Seniority.UNKNOWN),
-        "description": web.plain_text(job.get("description")),
+        "description": _years_line(enrichment) + web.plain_text(job.get("description")),
         "posted_at": web.parse_time(job.get("posted_at") or job.get("created_at")),
     }
     return JobPosting.model_validate(data)
+
+
+def _years_line(enrichment: dict[str, Any]) -> str:
+    """Freehire's own reading of the years asked, as a first line the years rule and the AI both read.
+
+    Freehire sends only the first ~1,000 characters of a posting, cut before the requirements, so "3+ years"
+    was never seen: many jobs shown to a junior asked for far more (2026-11-29). Its ``enrichment`` already
+    holds the posting's minimum years.
+    """
+    years = enrichment.get("experience_years_min")
+    if isinstance(years, bool) or not isinstance(years, int | float) or not 0 < years <= 40:  # noqa: PLR2004
+        return ""
+    return f"Experience required: {years:g}+ years.\n"
 
 
 class FreehireSource:

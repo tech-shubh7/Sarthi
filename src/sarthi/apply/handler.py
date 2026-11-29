@@ -266,6 +266,9 @@ class Applier:
             return True
         return False
 
+    def _skipped(self, job_id: str) -> bool:
+        return self.chats is not None and self.chats.job_status(job_id) is JobStatus.SKIPPED
+
     async def handle_apply(self, task: TaskRecord) -> None:  # noqa: PLR0911  (each way an application can stop)
         """Fill the job's form and ask the user to approve it (or hand it over)."""
         profile = self._load_profile()
@@ -281,8 +284,8 @@ class Applier:
             answers=self.answers,
             data_dir=self.data_dir,
         )
-        if job is None or ctx is None:
-            return
+        if job is None or ctx is None or self._skipped(task.key):
+            return  # skipped: the user said "Not a fit" (or cancelled) after this apply was queued
         url = str(job.apply_url or job.url)
         previous = self.applications.get(task.key)
         if self._already_attempted(previous, task.key, f"{job.title} at {job.company}", url):

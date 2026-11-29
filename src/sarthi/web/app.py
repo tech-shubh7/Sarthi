@@ -94,6 +94,7 @@ DONE = {
     "cancelled": "Cancelled: nothing was sent.",
     "gone": "That is no longer waiting.",
     "applied": "Marked as applied. Good luck!",
+    "dismissed": "Marked not a fit: moved to Closed, and Sarthi won't apply to it.",
     "refill": "Filling the form again. It shows here for your Submit in a minute or two.",
     "finish": "Opening the form, filled, on this computer (in Docker its link shows at the top of this "
     "page). Solve the CAPTCHA and press Submit there: Sarthi sees it and records it.",
@@ -517,6 +518,8 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
             return back(
                 _own_page(str(form.get("next", ""))), "applied" if act.mark_applied(job_id) else "gone"
             )
+        if decision == "dismiss":
+            return back(_own_page(str(form.get("next", ""))), "dismissed" if act.dismiss(job_id) else "gone")
         raise HTTPException(404, "No such action.")
 
     # ---- without Telegram: questions, auto-apply's veto, site logins ----

@@ -35,6 +35,7 @@ class FakeActions:
         self.sent: list[str] = []
         self.cancelled: list[str] = []
         self.applied: list[str] = []
+        self.dismissed: list[str] = []
         self.refilled: list[str] = []
         self.finished: list[str] = []
 
@@ -90,6 +91,10 @@ class FakeActions:
 
     def mark_applied(self, job_id: str) -> bool:
         self.applied.append(job_id)
+        return job_id != "gone"
+
+    def dismiss(self, job_id: str) -> bool:
+        self.dismissed.append(job_id)
         return job_id != "gone"
 
     def cancel(self, job_id: str) -> bool:
@@ -506,6 +511,13 @@ def test_apply_yourself_says_why_and_takes_i_applied(
     )  # fmt: skip
     assert response.headers["location"] == "/applications?page=1&done=applied"
     assert actions.applied == [job_id]
+    assert f"/applications/{job_id}/dismiss" in page and "Not a fit" in page
+    response = client.post(
+        f"/applications/{job_id}/dismiss", data={"csrf": good, "next": "/applications?page=1"}, headers=HERE,
+        follow_redirects=False,
+    )  # fmt: skip
+    assert response.headers["location"] == "/applications?page=1&done=dismissed"
+    assert actions.dismissed == [job_id]
 
 
 def test_a_filled_form_lost_in_a_restart_offers_to_fill_it_again(

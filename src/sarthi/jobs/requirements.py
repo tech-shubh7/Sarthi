@@ -45,6 +45,12 @@ _OVERALL = re.compile(
 )
 # A skill with its years in brackets: Node.js (4+ years), React (3+ yrs).
 _IN_BRACKETS = re.compile(rf"\(\s*(\d{{1,2}})\s*\+\s*{_YEARS}\s*\)", re.IGNORECASE)
+# A range in brackets, as titles write it: "Developer (2-9y)", "INF(2-9) YRS", "(3 - 5 Yrs)" (2026-11-29).
+_BRACKET_RANGE = re.compile(
+    rf"\(\s*(\d{{1,2}})\s*{_DASH}\s*\d{{1,2}}\s*(?:y\b|{_YEARS})\s*\)"
+    rf"|\(\s*(\d{{1,2}})\s*{_DASH}\s*\d{{1,2}}\s*\)\s*{_YEARS}",
+    re.IGNORECASE,
+)
 # A skill line: Back-end development: 3 years (Required), Automation Engineering: 4+ years, BDD - 4+ yrs.
 _SKILL_LINE = re.compile(  # the label never ends in a digit: "With 0-2 years" is a range, not "With 0": 2
     rf"^\W*([A-Za-z][\w ./+#&()-]{{1,40}}?)(?<!\d)\s*[:\-\u2013]\s*(\d{{1,2}})\s*\+?\s*"
@@ -100,6 +106,7 @@ def min_years_required(text: str) -> int | None:
         years.append(_dash_lost(int(m.group(1))) if m.group(2) is None else int(m.group(1)))
     years += [int(m.group(1)) for m in _MINIMUM.finditer(text)]
     years += [int(m.group(1)) for m in _IN_BRACKETS.finditer(text)]
+    years += [int(m.group(1) or m.group(2)) for m in _BRACKET_RANGE.finditer(text)]
     years += [int(m.group(1)) for m in _PLUS.finditer(text)]
     years += [int(m.group(1)) for m in _HANDS_ON.finditer(text)]
     years += [int(m.group(2)) for m in _SKILL_LINE.finditer(text) if not _NOT_EXPERIENCE.search(m.group(1))]

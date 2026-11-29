@@ -3,7 +3,7 @@
 {% block step %}
   {% if r.questions %}
   <p class="why">{{ r.questions }} unanswered {{ 'question' if r.questions == 1 else 'questions' }} from the employer.</p>
-  <a class="button small" href="/activity/questions?job={{ r.job_id }}#job-{{ r.job_id }}">Answer questions</a>
+  <div class="row-actions"><a class="button small" href="/activity/questions?job={{ r.job_id }}#job-{{ r.job_id }}">Answer questions</a>{% if can_edit %}{{ post(r, 'dismiss', 'Not a fit', 'quiet') }}{% endif %}</div>
   {% elif r.job_id in pending %}
   <p class="why">Waiting for your Submit.</p>
   <div class="row-actions">
@@ -12,7 +12,7 @@
   </div>
   {% elif can_edit %}
   <p class="why">The previous browser tab is closed.</p>
-  {{ post(r, 'refill', 'Fill it again') }}
+  <div class="row-actions">{{ post(r, 'refill', 'Fill it again') }}{{ post(r, 'dismiss', 'Not a fit', 'quiet') }}</div>
   {% else %}
   <p class="why">Start Sarthi to fill this form again.</p>
   {% endif %}
