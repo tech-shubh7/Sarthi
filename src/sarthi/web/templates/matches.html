@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, label, score, job_link, pager, empty %}
+{% from "_macros.html" import icon, label, score, job_link, pager, empty, choose, filter_script %}
 {% block title %}Matches · Sarthi{% endblock %}
 {% block main %}
 <header class="page-head">
@@ -22,16 +22,20 @@
     <a href="{{ link(show=key, page=1) }}" {% if show == key %}aria-current="page"{% endif %}>{{ name }}<span class="count">{{ '{:,}'.format(counts[key]) }}</span></a>
     {% endfor %}
   </nav>
-  <form class="search" method="get" action="/matches" role="search">
-    <input type="hidden" name="show" value="{{ show }}">
-    <label>{{ icon('search') }}<span class="sr-only">Search roles and companies</span>
-      <input type="search" name="q" value="{{ q }}" placeholder="Search roles or companies" maxlength="80"></label>
-    <label><span class="sr-only">Sort matches</span><select name="sort">
-      {% for value, label in sorts.items() %}<option value="{{ value }}" {% if sort == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
-    </select></label>
-    <button class="button quiet" type="submit">Search</button>
-  </form>
 </div>
+<form class="filters card" method="get" action="/matches" role="search">
+  <input type="hidden" name="show" value="{{ show }}">
+  <label class="filter grow"><span>Role or company</span>
+    <span class="search-box">{{ icon('search') }}<input type="search" name="q" value="{{ q }}" placeholder="Search roles or companies" maxlength="80"></span></label>
+  {{ choose('answer', 'Your answer', answers.items(), answer) }}
+  {{ choose('source', 'Source', sources, source, 'All sources') }}
+  {{ choose('sort', 'Sort', sorts.items(), sort) }}
+  <div class="filter-actions">
+    <button class="button" type="submit">Search</button>
+    {% if q or source or answer != 'todo' %}<a class="button quiet" href="/matches?show={{ show }}">Clear</a>{% endif %}
+  </div>
+</form>
+{{ filter_script() }}
 
 {% if rows %}
 <div class="card table-card">

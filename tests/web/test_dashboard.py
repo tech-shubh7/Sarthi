@@ -60,7 +60,7 @@ def test_pages_show_matches_applications_replies_and_sources(
 
     overview = client.get("/").text
     assert ">3<" in overview  # jobs found
-    matches = client.get("/matches").text
+    matches = client.get("/matches?answer=any").text  # the default leaves out jobs already applied to
     assert "AI Backend Engineer" in matches
     assert "Why it matched" in matches and "Relevant role" in matches
     assert "Data Analyst" in matches
@@ -101,7 +101,7 @@ def test_job_text_is_never_run_as_markup(
 def test_security_headers_and_this_computer_only(client: TestClient) -> None:
     response = client.get("/")
     csp = response.headers["content-security-policy"]
-    assert "script-src 'none'" in csp
+    assert "script-src 'self'" in csp
     assert "frame-ancestors 'none'" in csp
     assert response.headers["x-frame-options"] == "DENY"
     assert response.headers["cache-control"] == "no-store"
@@ -252,3 +252,41 @@ def test_application_search_site_filter_and_sort(
 )
 def test_unknown_section_fails_with_404(client: TestClient, path: str) -> None:
     assert client.get(path).status_code == 404
+
+
+def test_matches_filter_by_answer_and_source(
+    client: TestClient, conn: sqlite3.Connection, job_store: JobStore, clock: FakeClock
+) -> None:
+    """2026-11-29: "All" mixed applied and skipped jobs with new ones, and there was no source filter."""
+    new = job_store.save(
+        make_job(url="https://jobs.example/n", title="New Role", source="feed:remotive")
+    ).job_id
+    done = job_store.save(make_job(url="https://jobs.example/d", title="Sent Role")).job_id
+    gone = job_store.save(make_job(url="https://jobs.example/s", title="Skipped Role")).job_id
+    for job_id in (new, done, gone):
+        match(conn, clock, job_id, 90, "alert")
+    chats = ChatStore(conn, clock=clock)
+    chats.set_job_status(done, JobStatus.APPLIED)
+    chats.set_job_status(gone, JobStatus.SKIPPED)
+
+    page = client.get("/matches").text  # by default: only what is still to decide
+    assert "New Role" in page and "Sent Role" not in page and "Skipped Role" not in page
+    assert 'name="answer"' in page and 'name="source"' in page and "filters.js" in page
+    page = client.get("/matches?answer=applied").text
+    assert "Sent Role" in page and "New Role" not in page
+    page = client.get("/matches?answer=any").text
+    assert all(t in page for t in ("New Role", "Sent Role", "Skipped Role"))
+    page = client.get("/matches?answer=any&source=feed:remotive").text
+    assert "New Role" in page and "Sent Role" not in page
+    assert '<option value="feed:remotive" selected>remotive</option>' in page
+    # pages and tabs keep the filters; an unknown answer or source falls back to the defaults
+    assert "answer=any" in page and "source=feed%3Aremotive" in page
+    page = client.get("/matches?answer=nonsense&source=nowhere").text
+    assert "New Role" in page and "Sent Role" not in page
+
+
+def test_filter_dropdowns_apply_on_change(client: TestClient) -> None:
+    script = client.get("/static/filters.js")
+    assert script.status_code == 200 and "requestSubmit" in script.text
+    assert "filters.js" in client.get("/activity/timeline").text
+    assert "filters.js" in client.get("/applications/submitted").text

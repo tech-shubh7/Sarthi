@@ -1,5 +1,5 @@
 {% extends "activity/_layout.html" %}
-{% from "_macros.html" import empty, choose %}
+{% from "_macros.html" import empty, choose, filter_script %}
 {% block lede %}Everything Sarthi did for you: documents made, forms filled, applications sent, replies and follow-ups.{% endblock %}
 {% block page %}
 <form class="filters card" action="/activity/timeline" method="get" aria-label="Filter activity">
@@ -7,6 +7,7 @@
   {{ choose('sort', 'Sort', timeline_sorts, sort) }}
   <div class="filter-actions"><button class="button" type="submit">Filter</button>{% if kind %}<a class="button quiet" href="/activity/timeline">Clear</a>{% endif %}</div>
 </form>
+{{ filter_script() }}
 {% if notices %}
 <ol class="card activity" aria-label="Recent activity">
   {% for n in notices %}

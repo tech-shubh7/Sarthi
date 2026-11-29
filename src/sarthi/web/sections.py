@@ -33,3 +33,8 @@ def notice_kind(kind: str) -> str:
 
 
 MATCH_SORTS = {"score": "Best match", "newest": "Newest first", "company": "Company A-Z"}
+# Matches by the user's answer; the first is the default (2026-11-29: "All" mixed applied jobs with new ones).
+MATCH_ANSWERS = {
+    "todo": "Still to decide", "applied": "Applied or applying", "later": "Saved for later",
+    "skipped": "Skipped", "any": "Everything",
+}  # fmt: skip

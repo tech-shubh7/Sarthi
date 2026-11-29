@@ -11,6 +11,13 @@ from sarthi.clock import to_iso
 
 MAX_ROWS = 200
 MAX_QUERY_CHARS = 80
+# A match's answer (job_user.status), by the dashboard's answer filter. Fixed SQL: no user text goes in.
+ANSWER_SQL = {
+    "todo": "(u.status IS NULL OR u.status IN ('alerted', 'digested', 'later'))",
+    "applied": "u.status IN ('apply', 'applied')",
+    "later": "u.status = 'later'",
+    "skipped": "u.status = 'skipped'",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,10 +150,17 @@ class DashboardQueries:
         return link if link.startswith("https://t.me/") else None  # only ever a Telegram link
 
     @staticmethod
-    def _match_filter(decisions: tuple[str, ...], since: datetime, query: str) -> tuple[str, list[object]]:
+    def _match_filter(
+        decisions: tuple[str, ...], since: datetime, query: str, answer: str = "any", source: str = ""
+    ) -> tuple[str, list[object]]:
         marks = ", ".join("?" * len(decisions))  # only "?" marks go into the SQL: the values are parameters
         where = f"m.decision IN ({marks}) AND j.first_seen_at >= ?"
         params: list[object] = [*decisions, to_iso(since)]
+        if answer in ANSWER_SQL:
+            where += " AND " + ANSWER_SQL[answer]
+        if source:
+            where += " AND j.source = ?"
+            params.append(source[:MAX_QUERY_CHARS])
         words = query.strip()[:MAX_QUERY_CHARS]
         if words:
             # The user's words are a parameter; LIKE's own wildcards in them are escaped with "!".
@@ -164,9 +178,11 @@ class DashboardQueries:
         offset: int = 0,
         query: str = "",
         sort: str = "score",
+        answer: str = "any",
+        source: str = "",
     ) -> list[MatchRow]:
         """Matches with these decisions among jobs first seen since ``since``, best first (one page)."""
-        where, params = self._match_filter(decisions, since, query)
+        where, params = self._match_filter(decisions, since, query, answer, source)
         sql = (
             "SELECT j.id, j.title, j.company, j.canonical_url, j.source, j.first_seen_at, m.score,"  # noqa: S608
             " m.decision, m.ai_used, m.reasons, m.notes, u.status"
@@ -196,11 +212,30 @@ class DashboardQueries:
             for r in rows
         ]
 
-    def count_matches(self, decisions: tuple[str, ...], since: datetime, query: str = "") -> int:
+    def count_matches(
+        self,
+        decisions: tuple[str, ...],
+        since: datetime,
+        query: str = "",
+        answer: str = "any",
+        source: str = "",
+    ) -> int:
         """How many matches ``matches`` would page through."""
-        where, params = self._match_filter(decisions, since, query)
-        sql = f"SELECT count(*) FROM job_match m JOIN job j ON j.id = m.job_id WHERE {where}"  # noqa: S608
+        where, params = self._match_filter(decisions, since, query, answer, source)
+        sql = (
+            "SELECT count(*) FROM job_match m JOIN job j ON j.id = m.job_id"  # noqa: S608
+            f" LEFT JOIN job_user u ON u.job_id = j.id WHERE {where}"
+        )
         return int(self._conn.execute(sql, params).fetchone()[0])
+
+    def match_sources(self, since: datetime) -> list[str]:
+        """The sources of the shown matches since ``since`` (for the Source filter), by name."""
+        rows = self._conn.execute(
+            "SELECT DISTINCT j.source FROM job_match m JOIN job j ON j.id = m.job_id"
+            " WHERE m.decision IN ('alert', 'digest') AND j.first_seen_at >= ? ORDER BY j.source",
+            (to_iso(since),),
+        )
+        return [str(r[0]) for r in rows if r[0]]
 
     def applications(self, limit: int = MAX_ROWS, *, offset: int = 0) -> list[ApplicationRow]:
         """Applications, most recently changed first, each with the latest reply's kind (one page)."""

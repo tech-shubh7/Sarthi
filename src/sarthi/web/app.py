@@ -51,6 +51,7 @@ from sarthi.web.mail_form import PRESETS, mail_from_form, mail_values
 from sarthi.web.navigation import crumbs, sidebar
 from sarthi.web.sections import (
     ACTIVITY_SECTIONS,
+    MATCH_ANSWERS,
     MATCH_SORTS,
     SETTINGS_SECTIONS,
     SOURCE_SECTIONS,
@@ -63,7 +64,7 @@ from sarthi.web.sources_view import SiteMap, sources_view
 HERE = Path(__file__).parent
 HEADERS = {
     "Content-Security-Policy": (
-        "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'none'; "
+        "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
         "frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
@@ -79,7 +80,15 @@ MAX_RESUME_BYTES = 5_000_000
 PAGE_SIZE = 25
 JOB_ACTIONS = ("apply", "skip", "later")
 BACK_TO = {"/matches", "/", "/applications", "/settings/logins", *(p.href for p in PAGES)}
-KEPT_PARAMS = ("show", "q", "page", "site", "sort")  # what a page's address may carry back after a change
+KEPT_PARAMS = (
+    "show",
+    "q",
+    "page",
+    "site",
+    "sort",
+    "answer",
+    "source",
+)  # what a page's address may carry back after a change
 ANSWER = "a."  # a question's answer field on the Activity page: "a." + the form field's key
 NOTICES_SHOWN = 50
 # What a change did, by a fixed key in the address: nothing a page elsewhere puts in a link is ever shown.
@@ -276,32 +285,41 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
         return page(request, "overview.html", "overview", start=start)
 
     @app.get("/matches", response_class=HTMLResponse)
-    async def matches(
+    async def matches(  # noqa: PLR0913, PLR0917  (one query parameter per filter)
         request: Request,
         show: str = "all",
         q: str = "",
         sort: str = "score",
+        answer: str = "todo",
+        source: str = "",
         page_no: int = Query(1, alias="page"),
     ) -> HTMLResponse:
         show = show if show in DECISIONS else "all"
         sort = sort if sort in MATCH_SORTS else "score"
+        answer = answer if answer in MATCH_ANSWERS else "todo"
         q = q.strip()[:80]
         since = clock() - timedelta(days=MATCH_DAYS)
-        counts = {key: queries.count_matches(kinds, since, q) for key, kinds in DECISIONS.items()}
+        sources = queries.match_sources(since)
+        source = source if source in sources else ""
+        counts = {
+            key: queries.count_matches(kinds, since, q, answer, source) for key, kinds in DECISIONS.items()
+        }
         total = counts[show]
         number, pages = _page(page_no, total)
         rows = queries.matches(
-            DECISIONS[show], since, PAGE_SIZE, offset=(number - 1) * PAGE_SIZE, query=q, sort=sort
-        )
+            DECISIONS[show], since, PAGE_SIZE, offset=(number - 1) * PAGE_SIZE, query=q, sort=sort,
+            answer=answer, source=source,
+        )  # fmt: skip
+        kept = {"q": q, "answer": answer, "source": source}
 
         def link(show: str = show, page: int = number) -> str:
-            return "/matches?" + urlencode(
-                {"show": show, **({"q": q} if q else {}), "sort": sort, "page": page}
-            )
+            filters = {key: value for key, value in kept.items() if value}
+            return "/matches?" + urlencode({"show": show, **filters, "sort": sort, "page": page})
 
         return page(
             request, "matches.html", "matches", rows=rows, show=show, q=q, counts=counts, days=MATCH_DAYS,
-            sort=sort, sorts=MATCH_SORTS,
+            sort=sort, sorts=MATCH_SORTS, answer=answer, answers=MATCH_ANSWERS, source=source,
+            sources=[(s, s.split(":")[-1]) for s in sources],
             page=number, pages=pages, total=total, size=PAGE_SIZE, link=link,
             link_page=lambda n: link(page=n),
         )  # fmt: skip

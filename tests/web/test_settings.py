@@ -346,7 +346,7 @@ def test_without_a_running_sarthi_the_dashboard_only_reads(
 def test_pages_set_strict_headers(client: TestClient) -> None:
     headers = client.get("/settings").headers
     assert "form-action 'self'" in headers["content-security-policy"]
-    assert "script-src 'none'" in headers["content-security-policy"]
+    assert "script-src 'self'" in headers["content-security-policy"]
     assert headers["x-frame-options"] == "DENY"
 
 

@@ -106,6 +106,9 @@
   </select></label>
 {% endmacro %}
 
+{# Filter dropdowns apply as soon as they change (the button stays, for keyboards and without scripts). #}
+{% macro filter_script() %}<script src="{{ asset('filters.js') }}" defer></script>{% endmacro %}
+
 {# Search, site and sort for one list page; ``action``: the page's own address. #}
 {% macro list_filters(action, filters, sites, sorts) %}
 <form class="filters card" method="get" action="{{ action }}" role="search">
@@ -118,4 +121,5 @@
     {% if filters.query or filters.site %}<a class="button quiet" href="{{ action }}">Clear</a>{% endif %}
   </div>
 </form>
+{{ filter_script() }}
 {% endmacro %}
