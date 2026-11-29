@@ -108,11 +108,11 @@ Open `.env` in any text editor. Paste your AI key after the `=` on its line, for
 `SARTHI_GEMINI_API_KEY=your-key`, and save. Then:
 
 ```bash
-docker compose pull       # gets the ready-made image: about a minute
+docker compose pull       # the ready-made image, about 4 GB: 5-20 minutes the first time
 docker compose up -d
 ```
 
-Open **http://127.0.0.1:8765** in your browser. That is Sarthi's dashboard.
+Wait about half a minute, then open **http://127.0.0.1:8765** in your browser. That is Sarthi's dashboard.
 
 - To stop it, run `docker compose down`. Your data stays in the `data` folder.
 - After you change `.env`, run `docker compose up -d` again. A plain `restart` does not re-read `.env`.
@@ -140,12 +140,25 @@ uv run sarthi run                      # leave this running
 Open **http://127.0.0.1:8765**. Stop Sarthi with **Ctrl+C**. After you change `.env`, stop it and run
 `uv run sarthi run` again. `uv run sarthi --help` lists every command.
 
-**On Windows**, the commands above work directly in PowerShell: no WSL needed. If Windows blocks a program
-Sarthi installs ("An Application Control policy has blocked this file" — this is Smart App Control), Sarthi
-still starts; only the company-pages catalog and making PDF resumes won't work, and the Sources page and the
-error message say so. To get everything working, use Option A (Docker) or
-[WSL](https://learn.microsoft.com/windows/wsl/install) (Ubuntu) instead; login windows still open on your
-Windows desktop either way.
+**On Windows** (PowerShell, no WSL needed), install Python from
+[python.org](https://www.python.org/downloads/windows/) (3.12 or newer), not through uv, and start commands
+with `uv run python -m`:
+
+```powershell
+git clone https://github.com/tech-shubh7/Sarthi.git
+cd Sarthi
+uv sync
+uv run python -m playwright install chromium
+copy .env.example .env                 # then paste one AI key into .env
+uv run python -m sarthi run            # leave this running
+```
+
+This is for Windows' Smart App Control ("An Application Control policy has blocked this file"). It blocks
+unsigned programs, and both the Python that uv downloads and the small `sarthi.exe` it writes are unsigned;
+python.org's Python is signed. With Smart App Control on, two parts still won't work: the company-pages
+catalog and making PDF resumes. The Sources page and the error message say so. To get everything working,
+use Option A (Docker) or [WSL](https://learn.microsoft.com/windows/wsl/install) (Ubuntu) instead; login
+windows still open on your Windows desktop either way.
 
 ## First-time setup, step by step
 
@@ -426,7 +439,7 @@ design, trades and more. How many jobs you get depends on your country. LinkedIn
 company snapshot cover most of the world.
 
 **How do I update Sarthi?** Run `git pull`. Then, with Docker, run `docker compose pull` and
-`docker compose up -d` (about a minute; a new image is published after every change). If you build it
+`docker compose up -d` (only the changed parts download; a new image is published after every change). If you build it
 yourself, run `docker compose up -d --build` instead. Without Docker, run `uv sync` and start Sarthi again.
 Your `data` folder is kept.
 

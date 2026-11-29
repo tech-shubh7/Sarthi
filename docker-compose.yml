@@ -1,5 +1,5 @@
 #   cp .env.example .env        # then add one AI key (a free Gemini, Groq or OpenRouter key is enough)
-#   docker compose pull         # the ready-made image from ghcr.io, about a minute
+#   docker compose pull         # the ready-made image from ghcr.io (about 4 GB, once)
 #   docker compose up -d        # Sarthi; open http://127.0.0.1:8765 (README: profile, then Telegram)
 #   docker compose logs -f sarthi
 # After changing .env, run `docker compose up -d` again: `restart` keeps the old settings.

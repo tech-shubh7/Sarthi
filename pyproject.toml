@@ -48,6 +48,11 @@ dev = [
 requires = ["hatchling>=1.26"]
 build-backend = "hatchling.build"
 
+[tool.uv]
+# Prefer an installed Python (on Windows, python.org's signed one) to uv's own download: Windows Smart App
+# Control blocks the unsigned python.exe of uv's download (2026-11-29, fresh Windows install).
+python-preference = "system"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/sarthi"]
 
