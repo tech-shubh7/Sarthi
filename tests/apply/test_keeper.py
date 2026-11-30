@@ -1,10 +1,12 @@
 """A login made in the plain login window survives closing it (2026-11-28: users were signed out daily)."""
 
 import asyncio
+import contextlib
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 from playwright.async_api import async_playwright
@@ -57,7 +59,9 @@ def test_only_the_sites_session_cookies_are_kept() -> None:
     assert all(c["expires"] == 2e9 for c in kept)
 
 
-async def test_a_login_window_closed_by_the_user_keeps_the_session(tmp_path: Path, site: str) -> None:
+async def test_a_login_window_closed_by_the_user_keeps_the_session(
+    tmp_path: Path, site: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # As login() does it: the browser's path is looked up, then the window runs with no Playwright attached.
     async with async_playwright() as playwright:
         executable = playwright.chromium.executable_path
@@ -65,15 +69,47 @@ async def test_a_login_window_closed_by_the_user_keeps_the_session(tmp_path: Pat
         pytest.skip("Chromium not installed for Playwright")
     profile = tmp_path / "profile"
     profile.mkdir()
-    window = await asyncio.create_subprocess_exec(
-        executable, f"--user-data-dir={profile}", "--headless=new", "--no-first-run", keeper.PORT_ARG,
-        f"{site}/login", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-    )  # fmt: skip
+    cookie_saved = asyncio.Event()
+    call = keeper._Cdp.call
+
+    async def record_cookie_save(
+        cdp: keeper._Cdp, method: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        result = await call(cdp, method, params)
+        if method == "Storage.setCookies":
+            cookie_saved.set()
+        return result
+
+    monkeypatch.setattr(keeper._Cdp, "call", record_cookie_save)
+    browser_log = tmp_path / "chromium.log"
+    with browser_log.open("wb") as stderr:
+        # This browser only loads the test's localhost page. CI runners may prohibit Chromium user namespaces.
+        window = await asyncio.create_subprocess_exec(
+            executable,
+            f"--user-data-dir={profile}",
+            "--headless=new",
+            "--no-sandbox",
+            "--disable-background-networking",
+            "--no-first-run",
+            keeper.PORT_ARG,
+            f"{site}/login",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=stderr,
+        )
     keeping = asyncio.create_task(keeper.keep_while_open(window, profile, "127.0.0.1"))
-    await asyncio.sleep(10)  # the user signs in (slow under a full test run)...
-    window.terminate()  # ...and closes the window
-    await window.wait()
-    assert await asyncio.wait_for(keeping, 10) >= 1
+    saved = asyncio.create_task(cookie_saved.wait())
+    try:
+        await asyncio.wait({keeping, saved}, timeout=20, return_when=asyncio.FIRST_COMPLETED)
+        assert cookie_saved.is_set(), browser_log.read_text(encoding="utf-8", errors="replace")
+    finally:
+        if window.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                window.terminate()
+        await window.wait()
+        saved.cancel()
+        await asyncio.gather(saved, return_exceptions=True)
+        kept = await asyncio.wait_for(keeping, timeout=10)
+    assert kept >= 1
     async with async_playwright() as playwright:
         reopened = await playwright.chromium.launch_persistent_context(str(profile), headless=True)
         try:

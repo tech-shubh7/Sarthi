@@ -25,6 +25,10 @@ jobs:
         run: uv run lint-imports
       - name: Install Chromium for browser and PDF tests
         run: uv run playwright install --with-deps chromium
+      - name: Install the browser screen dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb x11vnc websockify
       - name: Tests
         run: uv run pytest
       - name: Dependency vulnerabilities
