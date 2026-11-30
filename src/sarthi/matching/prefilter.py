@@ -9,6 +9,7 @@ from datetime import datetime
 from functools import lru_cache
 
 from sarthi.jobs.models import JobPosting, Seniority
+from sarthi.jobs.pay import comparable_pay, disclosed_pay
 from sarthi.profile.models import Profile
 
 _STOP_WORDS = """
@@ -279,20 +280,25 @@ def _seniority_score(job: JobPosting, ctx: _Context) -> tuple[float, str | None]
 
 
 def _salary_score(job: JobPosting, profile: Profile) -> tuple[float, str | None]:
-    floor, offer = profile.preferences.min_salary, job.salary
-    if floor is None or offer is None or floor.minimum is None:
+    desired = profile.preferences.min_salary
+    offer = (job.salary or disclosed_pay(job.description)) if desired is not None else None
+    if desired is None or desired.minimum is None or offer is None:
         return 0.0, None
-    if (offer.currency, offer.period) != (floor.currency, floor.period):
-        return 0.0, None  # different currency or period: no fair comparison without conversion
-    top = offer.maximum if offer.maximum is not None else offer.minimum
-    if top is None:
-        return 0.0, None
-    if top < floor.minimum:
+    bottom = comparable_pay(offer.minimum, offer, desired) if offer.minimum is not None else None
+    top = comparable_pay(offer.maximum, offer, desired) if offer.maximum is not None else None
+    unit = f"/{desired.period.value}"
+    if top is not None and top < desired.minimum:
         return (
             -SALARY_PENALTY,
-            f"Pays up to {offer.currency} {top:,.0f}, below your {floor.minimum:,.0f} floor",
+            f"Pays up to {offer.currency} {top:,.0f}{unit}, below your {desired.minimum:,.0f} floor",
         )
-    return SALARY_POINTS, f"Pays up to {offer.currency} {top:,.0f}"
+    if bottom is not None and desired.maximum is not None and bottom > desired.maximum:
+        return -SALARY_PENALTY, f"Pays from {offer.currency} {bottom:,.0f}{unit}, above your desired range"
+    if top is not None:
+        return SALARY_POINTS, f"Pays up to {offer.currency} {top:,.0f}{unit}"
+    if bottom is not None and bottom >= desired.minimum:
+        return SALARY_POINTS, f"Pays from {offer.currency} {bottom:,.0f}{unit}"
+    return 0.0, None
 
 
 def _recency_score(job: JobPosting, now: datetime) -> tuple[float, str | None]:
@@ -301,7 +307,7 @@ def _recency_score(job: JobPosting, now: datetime) -> tuple[float, str | None]:
     points = next((p for limit, p in _RECENCY_POINTS if days <= limit), 0)
     if days <= _MENTION_RECENT_DAYS:
         whole = round(days)
-        return points, f"Posted {whole} day{'' if whole == 1 else 's'} ago"
+        return points, f"{'Posted' if job.posted_at else 'Found'} {whole} day{'' if whole == 1 else 's'} ago"
     return points, None
 
 

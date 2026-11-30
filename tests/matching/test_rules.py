@@ -33,7 +33,11 @@ USER: dict[str, Any] = {"countries": ["GB"]}
         ({"employment_type": "internship"}, False, "Internship role"),
         ({"employment_type": "unknown"}, True, None),
         ({"description": "Needs 8+ years of Go experience."}, False, "Asks for 8+ years"),
-        ({"description": "Needs 5+ years of Go experience."}, True, "Asks for 5+ years; you have 3"),
+        (
+            {"description": "Needs 5+ years of Go experience."},
+            False,
+            "Asks for 5+ years of experience; you have 3",
+        ),
         (
             {"description": "Pay a refundable security deposit to confirm your joining."},
             False,

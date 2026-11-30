@@ -76,6 +76,7 @@ async def test_build_wires_the_worker_and_schedules_one_digest(tmp_path: Path, c
             "catchup_report",
             "documents",
             "documents_ready",
+            "resume_preflight",
             "form_check",
             "ask_questions",
             "apply",
@@ -90,7 +91,7 @@ async def test_build_wires_the_worker_and_schedules_one_digest(tmp_path: Path, c
         }
         assert sum(len(worker.handlers) for worker in workers) == len(sarthi.handlers())
         assert set(workers[2].handlers) == {"documents"}
-        assert set(workers[3].handlers) == {"apply", "submit"}
+        assert set(workers[3].handlers) == {"resume_preflight", "apply", "submit"}
         assert workers[3].concurrency == 1
         assert {"form_check", "documents_ready"} <= set(workers[1].handlers)
         assert sarthi.bot.setup is not None

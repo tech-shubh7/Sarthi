@@ -49,6 +49,7 @@ class MatchRow:
     status: str | None
     first_seen_at: str
     source: str
+    posted_at: str | None = None
     ai_used: bool = True  # False: only keywords were compared (the AI has not read the job yet)
     reasons: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
@@ -154,7 +155,7 @@ class DashboardQueries:
         self, decisions: tuple[str, ...], since: datetime, query: str, answer: str = "any", source: str = ""
     ) -> tuple[str, list[object]]:
         marks = ", ".join("?" * len(decisions))  # only "?" marks go into the SQL: the values are parameters
-        where = f"m.decision IN ({marks}) AND j.first_seen_at >= ?"
+        where = f"m.decision IN ({marks}) AND coalesce(j.posted_at, j.first_seen_at) >= ?"
         params: list[object] = [*decisions, to_iso(since)]
         if self._match_version is not None:
             where += " AND m.profile_version = ?"
@@ -184,17 +185,17 @@ class DashboardQueries:
         answer: str = "any",
         source: str = "",
     ) -> list[MatchRow]:
-        """Matches with these decisions among jobs first seen since ``since``, best first (one page)."""
+        """Matches published or first seen since ``since``, best first (one page)."""
         where, params = self._match_filter(decisions, since, query, answer, source)
         sql = (
-            "SELECT j.id, j.title, j.company, j.canonical_url, j.source, j.first_seen_at, m.score,"  # noqa: S608
-            " m.decision, m.ai_used, m.reasons, m.notes, u.status"
+            "SELECT j.id, j.title, j.company, j.canonical_url, j.source,"  # noqa: S608
+            " j.first_seen_at, j.posted_at, m.score, m.decision, m.ai_used, m.reasons, m.notes, u.status"
             " FROM job_match m JOIN job j ON j.id = m.job_id"
             " LEFT JOIN job_user u ON u.job_id = j.id"
             f" WHERE {where} ORDER BY"
-            " CASE WHEN ? = 'newest' THEN j.first_seen_at END DESC,"
+            " CASE WHEN ? = 'newest' THEN coalesce(j.posted_at, j.first_seen_at) END DESC,"
             " CASE WHEN ? = 'company' THEN j.company END COLLATE NOCASE,"
-            " m.score DESC, j.first_seen_at DESC, j.id LIMIT ? OFFSET ?"
+            " m.score DESC, coalesce(j.posted_at, j.first_seen_at) DESC, j.id LIMIT ? OFFSET ?"
         )
         rows = self._conn.execute(sql, (*params, sort, sort, min(limit, MAX_ROWS), max(offset, 0)))
         return [
@@ -208,6 +209,7 @@ class DashboardQueries:
                 r["status"],
                 r["first_seen_at"],
                 r["source"],
+                r["posted_at"],
                 bool(r["ai_used"]),
                 tuple(json.loads(r["reasons"])),
                 tuple(json.loads(r["notes"])),
@@ -235,7 +237,7 @@ class DashboardQueries:
         """The sources of the shown matches since ``since`` (for the Source filter), by name."""
         rows = self._conn.execute(
             "SELECT DISTINCT j.source FROM job_match m JOIN job j ON j.id = m.job_id"
-            " WHERE m.decision IN ('alert', 'digest') AND j.first_seen_at >= ?"
+            " WHERE m.decision IN ('alert', 'digest') AND coalesce(j.posted_at, j.first_seen_at) >= ?"
             " AND (? IS NULL OR m.profile_version = ?) ORDER BY j.source",
             (to_iso(since), self._match_version, self._match_version),
         )

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -81,6 +82,7 @@ class StepResult:
     failed: list[tuple[str, str]] = field(default_factory=list)
     ready: bool = False  # the "Submit application" step is on screen
     note: str = ""
+    resume_attached: bool = False
 
 
 async def _text(page: Page) -> str:
@@ -246,12 +248,16 @@ async def _upload_resume(page: Page, modal: Locator, resume_file: str, result: S
     answered with the tailored file, and the application stops for the user when it cannot be attached
     and chosen: never the wrong resume in silence.
     """
-    name = Path(resume_file).name
+    path = Path(resume_file)
     try:
+        content = path.read_bytes()
+        digest = hashlib.sha256(content).hexdigest()[:12]
+        # Two jobs at the same company can have the same filename and different tailored contents.
+        name = f"{path.stem}-{digest}{path.suffix}"
         async with page.expect_file_chooser(timeout=8000) as chooser_info:
             await modal.locator(UPLOAD_RESUME).first.click()
         chooser = await chooser_info.value
-        await chooser.set_files(resume_file)
+        await chooser.set_files({"name": name, "mimeType": "application/pdf", "buffer": content})
         listed = modal.get_by_text(Path(name).stem, exact=False).first
         await listed.wait_for(state="visible", timeout=UPLOAD_WAIT_S * 1000)
         chosen = await listed.evaluate(
@@ -260,7 +266,7 @@ async def _upload_resume(page: Page, modal: Locator, resume_file: str, result: S
                       if (radio && !radio.checked) { radio.click(); }
                       return !!(radio && radio.checked); }"""
         )
-    except (PlaywrightError, TimeoutError) as error:
+    except (PlaywrightError, OSError) as error:
         result.failed.append(
             ("Resume", f"the tailored resume could not be attached ({type(error).__name__})")
         )
@@ -268,6 +274,7 @@ async def _upload_resume(page: Page, modal: Locator, resume_file: str, result: S
     if not chosen:
         result.failed.append(("Resume", "the tailored resume was uploaded but could not be selected"))
         return
+    result.resume_attached = True
     result.filled.append(("Resume", name))
 
 
@@ -279,16 +286,23 @@ async def _attach_resume(
     A file box on the step takes the file directly; without one (LinkedIn's current resume step) the
     "Upload resume" button's file picker does. Never a silently skipped resume.
     """
-    if not resume_file or any(label == "Resume" for label, _ in result.filled):
+    if not resume_file or result.resume_attached:
         return True
-    boxes = [f for f in discovered if f.type == "file" and "cover" not in f.label.lower()]
+    boxes = [
+        f
+        for f in discovered
+        if f.type == "file"
+        and re.search(r"\b(?:resume|résumé|cv|curriculum vitae)\b", f.label, re.I)
+        and "cover" not in f.label.lower()
+    ]
     if boxes:
         try:
             await adapters.fill_field(page, LINKEDIN, boxes[0], resume_file)
         except (PlaywrightError, FillError) as error:
             result.failed.append(("Resume", f"the tailored resume could not be attached ({error})"))
             return False
-        result.filled.append(("Resume", resume_file.rsplit("/", 1)[-1]))
+        result.resume_attached = True
+        result.filled.append(("Resume", Path(resume_file).name))
         return True
     modal = page.locator(MODAL).first
     if await modal.locator(UPLOAD_RESUME).count():

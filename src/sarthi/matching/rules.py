@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from sarthi.jobs.eligibility import (
     citizenship_restrictions,
@@ -17,6 +18,7 @@ from sarthi.jobs.eligibility import (
 )
 from sarthi.jobs.geo import country_name, seniority_of
 from sarthi.jobs.models import EmploymentType, JobPosting, RemoteType, Sponsorship
+from sarthi.jobs.pay import comparable_pay, disclosed_pay
 from sarthi.jobs.requirements import (
     EARLY_CAREER_YEARS,
     LEVEL_MIN_YEARS,
@@ -44,11 +46,13 @@ class RulesResult:
     notes: tuple[str, ...] = ()
     scam_risk: str = "low"
     experience_gap: bool = False
+    salary_unverified: bool = False
 
 
 @dataclass
 class _Verdict:
     experience_gap: bool = False
+    salary_unverified: bool = False
     blockers: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     location_points: int = 0
@@ -158,13 +162,18 @@ def _check_job_terms(job: JobPosting, profile: Profile, verdict: _Verdict, *, ma
     if kind is not EmploymentType.UNKNOWN and kind not in prefs.employment_types:
         verdict.blockers.append(f"{kind.value.replace('_', '-').capitalize()} role")
     years = prefs.years_experience
-    if not match_experience or years is None:
+    if not match_experience:
         return
     level = seniority_of(job.title)
     if level == "manager" and any(_MANAGES.search(role) for role in prefs.roles):
         level = None  # the user wants manager roles: "manager" names the job, not a level above them
     needed = max(min_years_in_title(job.title) or 0, min_years_required(job.description) or 0) or None
     level_years = LEVEL_MIN_YEARS.get(level or "")
+    if years is None:
+        if needed is not None or level_years is not None:
+            verdict.experience_gap = True
+            verdict.notes.append("Set your years of experience to verify this posting's requirements")
+        return
     # "II" or "Intermediate" is a company's own grade: Google's "Software Engineer II" asks for 1 year.
     # When the posting states its years, they decide; a senior, lead or higher title still decides alone.
     if level == "mid" and needed is not None:
@@ -175,12 +184,12 @@ def _check_job_terms(job: JobPosting, profile: Profile, verdict: _Verdict, *, ma
         )
         return
     if needed is not None:
-        if needed > years + years_tolerance(years):
+        if needed > years:
             verdict.blockers.append(f"Asks for {needed:g}+ years of experience; you have {years:g}")
-        elif needed > years:
-            verdict.experience_gap = True
-            verdict.notes.append(f"Asks for {needed:g}+ years; you have {years:g}")
         return
+    if level_years is not None and level_years > years:
+        verdict.experience_gap = True
+        verdict.notes.append(f"{(level or '').capitalize()} grade; verify its experience requirements")
     duties = senior_duties(f"{job.title}\n{job.description}")
     if years < EARLY_CAREER_YEARS and len(duties) >= SENIOR_DUTIES_NEEDED:
         # No level in the title and no years asked, but the duties are a senior's (roadmap, mentoring).
@@ -191,14 +200,32 @@ def _check_job_terms(job: JobPosting, profile: Profile, verdict: _Verdict, *, ma
 
 def _check_pay(job: JobPosting, profile: Profile, verdict: _Verdict) -> None:
     """A published maximum below the user's floor rules out comparable offers."""
-    floor, offer = profile.preferences.min_salary, job.salary
-    if floor is None or floor.minimum is None or offer is None or offer.maximum is None:
+    floor = profile.preferences.min_salary
+    if floor is None or floor.minimum is None:
         return
-    if (offer.currency, offer.period) == (floor.currency, floor.period) and offer.maximum < floor.minimum:
+    offer = job.salary or disclosed_pay(job.description)
+    upper = comparable_pay(offer.maximum, offer, floor) if offer and offer.maximum is not None else None
+    lower = comparable_pay(offer.minimum, offer, floor) if offer and offer.minimum is not None else None
+    if upper is not None and upper < floor.minimum:
         verdict.blockers.append(
-            f"Pays up to {offer.currency} {offer.maximum:,.0f} per {offer.period.value}, "
+            f"Pays up to {floor.currency} {upper:,.0f} per {floor.period.value}, "
             f"below your {floor.minimum:,.0f} minimum"
         )
+    elif floor.maximum is not None and lower is not None and lower > floor.maximum:
+        verdict.blockers.append(
+            f"Starts at {floor.currency} {lower:,.0f} per {floor.period.value}, "
+            f"above your {floor.maximum:,.0f} maximum"
+        )
+    else:
+        floor_verified = upper is not None or (lower is not None and lower >= floor.minimum)
+        ceiling_verified = (
+            floor.maximum is None or lower is not None or (upper is not None and upper <= floor.maximum)
+        )
+        if not (floor_verified and ceiling_verified):
+            verdict.salary_unverified = True
+            verdict.notes.append(
+                f"Pay is unverified against your {floor.currency} {floor.minimum:,.0f} minimum"
+            )
 
 
 def _check_exclusions(job: JobPosting, profile: Profile, verdict: _Verdict) -> None:
@@ -257,9 +284,17 @@ def _check_languages(job: JobPosting, profile: Profile, verdict: _Verdict) -> No
             )
 
 
-def check_rules(job: JobPosting, profile: Profile, *, match_experience: bool = True) -> RulesResult:
+def check_rules(
+    job: JobPosting, profile: Profile, *, match_experience: bool = True, now: datetime | None = None
+) -> RulesResult:
     """Apply every hard rule to ``job``."""
     verdict = _Verdict()
+    if (
+        now is not None
+        and job.posted_at is not None
+        and job.posted_at < now - profile.preferences.max_job_age
+    ):
+        verdict.blockers.append(f"Published more than {profile.preferences.max_job_age_days} days ago")
     _check_exclusions(job, profile, verdict)
     _check_eligibility(job, profile, verdict)
     _check_languages(job, profile, verdict)
@@ -283,4 +318,5 @@ def check_rules(job: JobPosting, profile: Profile, *, match_experience: bool = T
         notes=tuple(verdict.notes),
         scam_risk=scam.risk,
         experience_gap=verdict.experience_gap,
+        salary_unverified=verdict.salary_unverified,
     )

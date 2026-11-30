@@ -38,7 +38,7 @@ def test_seniority_fit_and_mismatch() -> None:
     assert principal.score < prefilter(make_job(seniority="mid"), profile, NOW).score
 
 
-def test_salary_only_compared_in_the_same_currency_and_period() -> None:
+def test_salary_compares_compatible_periods_in_the_same_currency() -> None:
     floor = {"currency": "INR", "period": "year", "minimum": 1_500_000}
     profile = make_profile(min_salary=floor)
     low = make_job(salary={"currency": "INR", "period": "year", "minimum": 800_000, "maximum": 1_000_000})
@@ -47,6 +47,14 @@ def test_salary_only_compared_in_the_same_currency_and_period() -> None:
     assert any("below your 1,500,000 floor" in r for r in prefilter(low, profile, NOW).reasons)
     assert any("Pays up to INR 2,500,000" in r for r in prefilter(high, profile, NOW).reasons)
     assert not any("Pays" in r for r in prefilter(dollars, profile, NOW).reasons)
+
+
+def test_monthly_pay_and_open_ended_salary_use_the_same_rules_as_the_final_match() -> None:
+    profile = make_profile(min_salary={"currency": "EUR", "period": "year", "minimum": 60_000})
+    monthly_max = make_job(description="Salary: up to EUR 4,000 per month")
+    annual_min = make_job(description="Salary: from EUR 55,000 per year")
+    assert any("below your 60,000 floor" in reason for reason in prefilter(monthly_max, profile, NOW).reasons)
+    assert not any("Pays" in reason for reason in prefilter(annual_min, profile, NOW).reasons)
 
 
 def test_older_jobs_score_lower() -> None:

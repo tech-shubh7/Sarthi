@@ -156,7 +156,9 @@ def test_the_years_a_posting_states_decide_over_a_ii_grade() -> None:
 
 def test_manager_titles_are_kept_for_people_who_want_them() -> None:
     profile = make_profile(roles=["Engineering Manager"], years_experience=1)
-    assert check_rules(make_job(title="Software Engineering Manager"), profile).eligible
+    assert check_rules(
+        make_job(title="Software Engineering Manager", description="Manage engineering projects."), profile
+    ).eligible
 
 
 def test_tolerance_is_tighter_early_in_a_career() -> None:
@@ -284,9 +286,13 @@ def test_other_job_families_are_hidden(title: str, family: str) -> None:
 
 def test_a_family_in_the_users_own_roles_is_kept() -> None:
     profile = make_profile(roles=["Support Engineer"], years_experience=1)
-    assert check_rules(make_job(title="L2 Support Engineer"), profile).eligible
+    assert check_rules(
+        make_job(title="L2 Support Engineer", description="Diagnose customer issues."), profile
+    ).eligible
     tester = make_profile(roles=["QA Engineer"], years_experience=1)
-    assert check_rules(make_job(title="QA Engineer - Backend"), tester).eligible
+    assert check_rules(
+        make_job(title="QA Engineer - Backend", description="Test backend services."), tester
+    ).eligible
 
 
 @pytest.mark.parametrize(
@@ -300,7 +306,7 @@ def test_a_family_in_the_users_own_roles_is_kept() -> None:
     ],
 )
 def test_ordinary_engineering_titles_are_not_testing_or_hardware(title: str) -> None:
-    assert check_rules(make_job(title=title), junior()).eligible
+    assert check_rules(make_job(title=title, description="Build and operate software."), junior()).eligible
 
 
 async def test_a_title_with_no_posting_text_is_never_an_instant_alert() -> None:
@@ -383,7 +389,7 @@ def answers(**overrides: Any) -> MatchAnswers:
 
 def test_ai_years_beyond_reach_block() -> None:
     assert blocker_for(answers(min_years_required=5), 1) == "Asks for 5+ years of experience; you have 1"
-    assert blocker_for(answers(min_years_required=2), 1) is None
+    assert blocker_for(answers(min_years_required=2), 1) == "Asks for 2+ years of experience; you have 1"
     assert blocker_for(answers(min_years_required=5), None) is None
 
 

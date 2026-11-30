@@ -56,7 +56,7 @@ async def evaluate(
     ai: AiScorer | None = None,
 ) -> MatchResult:
     """Run the funnel for one job."""
-    rules = check_rules(job, profile)
+    rules = check_rules(job, profile, now=now)
     if not rules.eligible:
         outcome = decide(rules, 0, thresholds)
         return MatchResult(0, outcome, (), rules.notes, ai_used=False)

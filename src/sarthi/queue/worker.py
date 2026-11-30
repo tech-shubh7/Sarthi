@@ -16,7 +16,14 @@ log = logging.getLogger(__name__)
 
 Handler = Callable[[TaskRecord], Awaitable[None]]
 _TIMED_STAGES = frozenset(
-    {names.DOCUMENTS, names.DOCUMENTS_READY, names.FORM_CHECK, names.APPLY, names.SUBMIT}
+    {
+        names.RESUME_PREFLIGHT,
+        names.DOCUMENTS,
+        names.DOCUMENTS_READY,
+        names.FORM_CHECK,
+        names.APPLY,
+        names.SUBMIT,
+    }
 )
 
 

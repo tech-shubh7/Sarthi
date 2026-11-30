@@ -23,12 +23,19 @@ from sarthi.profile.answers import (
     parse_years,
     split_list,
 )
-from sarthi.profile.models import Preferences, Profile, RemotePreference
+from sarthi.profile.models import (
+    DEFAULT_JOB_AGE_DAYS,
+    MAX_JOB_AGE_DAYS,
+    Preferences,
+    Profile,
+    RemotePreference,
+)
 
 MAX_FIELD_CHARS = 2000
 FIELDS = (
     "roles", "home", "countries", "visa_free", "languages", "remote", "years", "skills", "salary",
-    "current_ctc", "notice_days", "notice_negotiable", "exclude_companies", "looking_for", "ruled_out",
+    "salary_max", "job_age", "current_ctc", "notice_days", "notice_negotiable", "exclude_companies",
+    "looking_for", "ruled_out",
 )  # fmt: skip
 REMOTE_CHOICES = {
     RemotePreference.OK.value: "Remote, hybrid or on-site",
@@ -44,7 +51,7 @@ _NO_NOTICE = re.compile(r"immediate(ly)?|none|no notice|nil|0")
 
 def _salary_text(salary: Salary | None) -> str:
     return (
-        f"{salary.currency} {salary.minimum:,.0f} / {salary.period.value}"
+        f"{salary.currency} {salary.minimum:,.2f} / {salary.period.value}"
         if salary and salary.minimum
         else ""
     )
@@ -78,7 +85,7 @@ def _names(codes: frozenset[str] | set[str]) -> str:
 def form_values(profile: Profile | None) -> dict[str, str]:
     """The profile as the form's text fields (empty for a first setup)."""
     if profile is None:
-        return {"remote": RemotePreference.OK.value}
+        return {"remote": RemotePreference.OK.value, "job_age": str(DEFAULT_JOB_AGE_DAYS)}
     p = profile.preferences
     negotiable = {True: "yes", False: "no", None: ""}[p.notice_negotiable]
     return {
@@ -91,6 +98,12 @@ def form_values(profile: Profile | None) -> dict[str, str]:
         "years": f"{p.years_experience:g}" if p.years_experience is not None else "",
         "skills": ", ".join((*profile.skills, *p.keywords)),
         "salary": _salary_text(p.min_salary),
+        "salary_max": (
+            f"{p.min_salary.currency} {p.min_salary.maximum:,.2f} / {p.min_salary.period.value}"
+            if p.min_salary and p.min_salary.maximum is not None
+            else ""
+        ),
+        "job_age": str(p.max_job_age_days),
         "current_ctc": _salary_text(p.current_ctc),
         "notice_days": str(p.notice_days) if p.notice_days is not None else "",
         "notice_negotiable": negotiable,
@@ -121,6 +134,36 @@ def _kept(current: Profile | None) -> dict[str, Any]:
     }
 
 
+def _salary_range(values: dict[str, str], home: str, errors: dict[str, str]) -> Salary | None:
+    text = values["salary"]
+    salary = None if not text or is_salary_skip(text) else parse_salary(text, home)
+    if text and not is_salary_skip(text) and salary is None:
+        errors["salary"] = "Write a salary such as 6 LPA, 80k GBP or USD 120000."
+    ceiling_text = values["salary_max"]
+    if not ceiling_text:
+        return salary
+    upper = parse_salary(ceiling_text, home)
+    if salary is None:
+        errors["salary_max"] = "Enter a minimum salary with the same currency and pay period."
+    elif upper is None or (upper.currency, upper.period) != (salary.currency, salary.period):
+        errors["salary_max"] = "Enter the maximum in the same currency and pay period as the minimum."
+    elif upper.minimum is None or salary.minimum is None or upper.minimum < salary.minimum:
+        errors["salary_max"] = "The maximum must be at least as high as the minimum."
+    else:
+        return salary.model_copy(update={"maximum": upper.minimum})
+    return salary
+
+
+def _job_age(text: str, current: Profile | None, errors: dict[str, str]) -> int:
+    fallback = current.preferences.max_job_age_days if current else DEFAULT_JOB_AGE_DAYS
+    if not text:
+        return fallback
+    days = int(text) if re.fullmatch(r"[0-9]{1,2}", text) else 0
+    if not 1 <= days <= MAX_JOB_AGE_DAYS:
+        errors["job_age"] = f"Enter a number from 1 to {MAX_JOB_AGE_DAYS}."
+    return days
+
+
 def profile_from_form(form: Mapping[str, str], current: Profile | None, resume_text: str = "") -> FormResult:
     """The edited profile, or the problems. ``resume_text`` replaces the resume when given."""
     values = {key: str(form.get(key, ""))[:MAX_FIELD_CHARS].strip() for key in FIELDS}
@@ -141,11 +184,10 @@ def profile_from_form(form: Mapping[str, str], current: Profile | None, resume_t
     years = parse_years(values["years"]) if values["years"] else None
     if values["years"] and years is None:
         errors["years"] = "Write years like 1, 1.5 or 2 years (0 for a fresher)."
-    salary = None
-    if values["salary"] and not is_salary_skip(values["salary"]):
-        salary = parse_salary(values["salary"], home)
-        if salary is None:
-            errors["salary"] = "Write it like 6 LPA, 80k GBP or USD 120000, or leave it empty."
+    if "salary_max" not in form:
+        values["salary_max"] = form_values(current).get("salary_max", "")
+    salary = _salary_range(values, home, errors)
+    days = _job_age(values["job_age"], current, errors)
     current_ctc = None
     if values["current_ctc"] and not is_salary_skip(values["current_ctc"]):
         current_ctc = parse_salary(values["current_ctc"], home)
@@ -175,6 +217,7 @@ def profile_from_form(form: Mapping[str, str], current: Profile | None, resume_t
             remote=RemotePreference(remote),
             years_experience=years,
             min_salary=salary,
+            max_job_age_days=days,
             current_ctc=current_ctc,
             notice_days=notice,
             notice_negotiable={"yes": True, "no": False}.get(values["notice_negotiable"]),

@@ -302,6 +302,16 @@ def test_current_match_revision_controls_the_rows_counts_and_sources(
     for job_id, version in [(old, "old"), (current, "current")]:
         store.save(MatchRecord(job_id, version, 90, "alert", "strong", None, (), (), True))
     queries = DashboardQueries(conn, match_version="current")
-    assert [row.job_id for row in queries.matches(("alert",), clock())] == [current]
-    assert queries.count_matches(("alert",), clock()) == 1
-    assert queries.match_sources(clock()) == ["greenhouse"]
+    assert [row.job_id for row in queries.matches(("alert",), clock() - timedelta(days=7))] == [current]
+    assert queries.count_matches(("alert",), clock() - timedelta(days=7)) == 1
+    assert queries.match_sources(clock() - timedelta(days=7)) == ["greenhouse"]
+
+
+def test_rediscovered_old_job_is_hidden_from_matches(
+    conn: sqlite3.Connection, job_store: JobStore, clock: FakeClock
+) -> None:
+    job = job_store.save(make_job(posted_at=clock() - timedelta(days=30))).job_id
+    MatchStore(conn, clock=clock).save(MatchRecord(job, "current", 99, "alert", "strong", None, (), (), True))
+    queries = DashboardQueries(conn, match_version="current")
+    assert queries.count_matches(("alert",), clock() - timedelta(days=7)) == 0
+    assert queries.matches(("alert",), clock() - timedelta(days=7)) == []

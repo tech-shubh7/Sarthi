@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -47,8 +47,8 @@ log = logging.getLogger(__name__)
 APPLY_TASK = names.APPLY
 # Every step of an application, from the documents to the result: one waiting or running means it is alive.
 APPLY_STEPS = (
-    names.DOCUMENTS, names.DOCUMENTS_READY, names.FORM_CHECK, names.ASK_QUESTIONS, names.APPLY,
-    names.AUTO_APPLY, names.APPLY_PREVIEW, names.SUBMIT, names.APPLY_RESULT,
+    names.RESUME_PREFLIGHT, names.DOCUMENTS, names.DOCUMENTS_READY, names.FORM_CHECK, names.ASK_QUESTIONS,
+    names.APPLY, names.AUTO_APPLY, names.APPLY_PREVIEW, names.SUBMIT, names.APPLY_RESULT,
 )  # fmt: skip
 OTHER_APPLY_STEPS = tuple(step for step in APPLY_STEPS if step != names.AUTO_APPLY)
 PAUSED_KEY = "alerts.paused"
@@ -182,6 +182,7 @@ class TelegramBot:
         setup: SetupFlow | None = None,
         group_messages: bool = False,
         profile_version: Callable[[], str | None] = lambda: None,
+        match_since: Callable[[], datetime | None] = lambda: None,
         documents: DocumentStore | None = None,
         answers: AnswerStore | None = None,
         applications: ApplicationStore | None = None,
@@ -207,6 +208,7 @@ class TelegramBot:
         self.queue = queue
         self._clock = clock
         self._profile_version = profile_version
+        self._match_since = match_since
         self.documents = documents
         self.data_dir = data_dir
         self.questions = QuestionFlow(api, chats, jobs, answers, queue) if answers is not None else None
@@ -221,7 +223,17 @@ class TelegramBot:
         self.finish_by_hand: Callable[[int, str], Awaitable[None]] | None = None
         self._stopping = asyncio.Event()
         self.auto = AutoApply(chats, jobs, queue, auto_apply or AutoApplySettings(), clock=clock)
-        self.catchup = CatchUp(api, chats, jobs, matches, queue, send_job=self.send_job, clock=clock)
+        self.catchup = CatchUp(
+            api,
+            chats,
+            jobs,
+            matches,
+            queue,
+            send_job=self.send_job,
+            clock=clock,
+            match_since=match_since,
+            profile_version=profile_version,
+        )
 
     # ---- sending ----------------------------------------------------------------------------------------
 
@@ -320,8 +332,10 @@ class TelegramBot:
         match = self.matches.get(job_id)
         if match is None or match.decision != "alert":
             return False
-        current = self._profile_version()
-        return current is None or match.profile_version == current
+        current, since = self._profile_version(), self._match_since()
+        return (current is None or match.profile_version == current) and (
+            since is None or self.jobs.is_recent(job_id, since)
+        )
 
     async def handle_documents_ready(self, task: TaskRecord) -> None:
         """``documents_ready`` task: send the tailored resume, cover letter and keyword report.
@@ -447,7 +461,7 @@ class TelegramBot:
             await self._send_unseen(chat_id, quiet_if_none=True)
 
     async def _send_unseen(self, chat_id: int, quiet_if_none: bool) -> None:
-        items = self.chats.unsent_matches(DIGEST_SIZE, self._profile_version())
+        items = self.chats.unsent_matches(DIGEST_SIZE, self._profile_version(), since=self._match_since())
         if not items:
             if not quiet_if_none:
                 await self.api.send_message(
@@ -511,7 +525,9 @@ class TelegramBot:
             )
         elif command == "/resume":
             self.chats.set_state(PAUSED_KEY, None)
-            waiting = len(self.chats.unsent_matches(DIGEST_SIZE, self._profile_version()))
+            waiting = len(
+                self.chats.unsent_matches(DIGEST_SIZE, self._profile_version(), since=self._match_since())
+            )
             await self.api.send_message(chat_id, f"▶️ Instant alerts on. {waiting} match(es) waiting: /today")
         elif command == "/today":
             await self._send_unseen(chat_id, quiet_if_none=False)

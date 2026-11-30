@@ -189,6 +189,7 @@ class Walked:
     captcha: bool = False
     steps: list[str] = field(default_factory=list)  # what was pressed, for the log and the user
     note: str = ""
+    resume_attached: bool = False
     known_form: str = ""  # reached Greenhouse, Lever or Ashby: their own adapter fills it from here
 
     def adapter(self) -> Adapter:
@@ -496,6 +497,9 @@ class ApplicationBrowser:
         files = [f for f in fields if f.type == "file"]
         for form_field in ordered:
             suggestion = suggest(form_field, ctx)
+            resume_field = (
+                form_field.type == "file" and suggestion is not None and suggestion.value == ctx.resume_file
+            )
             if suggestion is None and form_field is (files[0] if files else None) and ctx.resume_file:
                 # The page's first upload, its label saying nothing (an icon's fallback text): the resume.
                 suggestion = (
@@ -513,6 +517,8 @@ class ApplicationBrowser:
                 if form_field.required:
                     walked.failed.append((form_field.label, str(error).splitlines()[0][:200]))
                 continue
+            if resume_field:
+                walked.resume_attached = True
             filled[form_field.label] = suggestion.value
             shown = suggestion.value.rsplit("/", 1)[-1] if form_field.type == "file" else suggestion.value
             if (form_field.label, shown[:200]) not in walked.filled:

@@ -32,7 +32,7 @@ CHAT_FIRST_WAIT_S = 20  # the user's own messages use the (local) AI first
 #    The score is the AI's must-have rubric; a job the AI could not read waits for it.
 # 8: audit fixes: unread postings are never scored from the title, senior duties, a "II" grade gives way to
 #    the years stated, lost dashes in year ranges, a missing top must-have caps the score.
-LOGIC_VERSION = "10-experience-evidence"
+LOGIC_VERSION = "12-profile-freshness-pay"
 
 
 def match_version(profile: Profile) -> str:

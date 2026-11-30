@@ -8,12 +8,16 @@ country, countries the user can work in, countries where no visa is needed.
 from __future__ import annotations
 
 import hashlib
+from datetime import timedelta
 from enum import StrEnum
 from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from sarthi.jobs.models import CountryCode, EmploymentType, Salary, Seniority
+
+DEFAULT_JOB_AGE_DAYS = 7
+MAX_JOB_AGE_DAYS = 90
 
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 
@@ -55,6 +59,7 @@ class Preferences(BaseModel):
     employment_types: frozenset[EmploymentType] = frozenset({EmploymentType.FULL_TIME})
     years_experience: float | None = Field(default=None, ge=0, le=60)
     min_salary: Salary | None = None
+    max_job_age_days: int = Field(default=DEFAULT_JOB_AGE_DAYS, ge=1, le=MAX_JOB_AGE_DAYS)
     # Asked by most Indian forms (Naukri, Darwinbox, Greenhouse for Indian companies); only fill forms, never
     # decide a match (2026-11-29). The amount is ``minimum``, as for the salary floor.
     current_ctc: Salary | None = Field(default=None, description="What the user is paid now (CTC).")
@@ -72,6 +77,11 @@ class Preferences(BaseModel):
         if self.current_ctc is not None and self.current_ctc.minimum is None:
             raise ValueError("current_ctc needs an amount")
         return self
+
+    @property
+    def max_job_age(self) -> timedelta:
+        """How far back to show or apply to dated listings."""
+        return timedelta(days=self.max_job_age_days)
 
     @property
     def work_countries(self) -> frozenset[str]:
@@ -98,6 +108,8 @@ class Profile(BaseModel):
         """Short hash of the profile; matches are re-run when it changes."""
         # A field added later is left out while unset, so an upgrade alone does not re-run every match.
         left_out: set[str] = set() if self.preferences.languages else {"languages"}
+        if self.preferences.max_job_age_days == DEFAULT_JOB_AGE_DAYS:
+            left_out.add("max_job_age_days")
         # Form-only facts are always left out (2026-11-29): forms read them live, and a new notice period must
         # not re-run every match or re-make every tailored resume.
         left_out |= _FORM_ONLY

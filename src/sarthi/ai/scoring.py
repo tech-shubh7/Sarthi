@@ -18,7 +18,7 @@ from sarthi.ai.documents import at_most
 from sarthi.ai.privacy import scrub
 from sarthi.ai.prompts import Prompt
 from sarthi.jobs.models import JobPosting
-from sarthi.jobs.requirements import restore_ranges, too_experienced_for
+from sarthi.jobs.requirements import restore_ranges
 from sarthi.profile.models import Profile
 
 log = logging.getLogger(__name__)
@@ -227,7 +227,7 @@ def blocker_for(answers: MatchAnswers, years: float | None) -> str | None:
     if years is None:
         return None
     needed = answers.min_years_required
-    if needed is not None and too_experienced_for(needed, years):
+    if needed is not None and needed > years and answers.confidence >= SURE_ENOUGH:
         return f"Asks for {needed:g}+ years of experience; you have {years:g}"
     if answers.seniority_fit < LEVEL_MISMATCH_BELOW and answers.confidence >= SURE_ENOUGH:
         return f"Level is well above your {years:g} year(s) of experience"

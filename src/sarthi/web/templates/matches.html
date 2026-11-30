@@ -40,7 +40,7 @@
 {% if rows %}
 <div class="card table-card">
 <table class="table">
-  <thead><tr><th>Match</th><th>Role</th><th>Found</th><th>Source</th><th>Your answer</th></tr></thead>
+  <thead><tr><th>Match</th><th>Role</th><th>Posted</th><th>Source</th><th>Your answer</th></tr></thead>
   <tbody>
   {% for r in rows %}
     <tr id="job-{{ r.job_id }}">
@@ -51,7 +51,7 @@
           <ul>{% for fact in r.reasons %}<li>{{ fact }}</li>{% endfor %}{% for note in r.notes %}<li>{{ note }}</li>{% endfor %}</ul>
         </details>{% endif %}
       </td>
-      <td data-label="Found" class="faint">{{ ago(r.first_seen_at) }}</td>
+      <td data-label="Posted" class="faint">{% if r.posted_at %}{{ ago(r.posted_at) }}{% else %}Date unavailable{% endif %}</td>
       <td data-label="Source"><span class="chip">{{ r.source.split(':')[-1] }}</span></td>
       <td data-label="Answer">
         {% if can_edit and r.status in (none, 'alerted', 'digested', 'later') %}

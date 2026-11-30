@@ -12,7 +12,6 @@ import json
 import logging
 import re
 from collections.abc import Callable
-from datetime import timedelta
 from enum import StrEnum
 from html import escape
 from pathlib import Path
@@ -57,7 +56,6 @@ log = logging.getLogger(__name__)
 
 STATE_KEY = "setup.state"
 UNDO_KEY = "profile.undo"
-REMATCH_WINDOW = timedelta(days=7)
 MAX_ROLES = 10
 MAX_SKILLS = 40
 SHOWN_SKILLS = 25
@@ -531,7 +529,7 @@ class SetupFlow:
             return
         self.chats.set_state(UNDO_KEY, profile.model_dump_json())
         save_profile(self.profile_file, updated)
-        self._rematch()
+        self._rematch(updated)
         undo = buttons([("↩️ Undo", "profile:undo")])
         await self.api.send_message(chat_id, understood(field, edit_state["draft"]) + " (saved)", undo)
 
@@ -541,9 +539,10 @@ class SetupFlow:
         if not raw:
             await self.api.send_message(chat_id, "Nothing to undo.")
             return
-        save_profile(self.profile_file, Profile.model_validate_json(raw))
+        profile = Profile.model_validate_json(raw)
+        save_profile(self.profile_file, profile)
         self.chats.set_state(UNDO_KEY, None)
-        self._rematch()
+        self._rematch(profile)
         await self.api.send_message(chat_id, "↩️ Undone. /profile shows your profile.")
 
     async def on_button(self, chat_id: int, data: str, message_id: int = 0) -> None:
@@ -741,13 +740,14 @@ class SetupFlow:
         choices = buttons([("✅ Save", "setup:save"), ("🔄 Start over", "setup:restart")])
         await self.api.send_message(chat_id, summary(profile), choices)
 
-    def _rematch(self) -> int:
-        recent = self.jobs.ids_seen_since(self._clock() - REMATCH_WINDOW)
+    def _rematch(self, profile: Profile) -> int:
+        recent = self.jobs.ids_active_since(self._clock() - profile.preferences.max_job_age)
         for job_id in recent:
             self.queue.enqueue(names.MATCH, job_id, priority=Priority.BACKGROUND)
         return len(recent)
 
     async def _finish(self, chat_id: int, state: dict[str, Any]) -> None:
-        save_profile(self.profile_file, profile_from(state["draft"]))
+        profile = profile_from(state["draft"])
+        save_profile(self.profile_file, profile)
         self._save_state(None)
-        await self.api.send_message(chat_id, SAVED_TEXT.format(count=self._rematch()))
+        await self.api.send_message(chat_id, SAVED_TEXT.format(count=self._rematch(profile)))

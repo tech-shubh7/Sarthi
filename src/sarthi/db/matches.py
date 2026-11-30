@@ -84,13 +84,15 @@ class MatchStore:
             "SELECT m.job_id FROM job_match m JOIN job j ON j.id = m.job_id"
             " LEFT JOIN job_user u ON u.job_id = m.job_id"
             " WHERE m.decision = 'alert' AND m.ai_used = 1 AND m.profile_version = ? AND m.score >= ?"
-            " AND j.first_seen_at >= ? AND (u.status IS NULL OR u.status IN ('alerted', 'digested', 'apply'))"
+            " AND coalesce(j.posted_at, j.first_seen_at) >= ?"
+            " AND (u.status IS NULL OR u.status IN ('alerted', 'digested', 'apply'))"
             " AND NOT EXISTS (SELECT 1 FROM application a WHERE a.job_id = m.job_id)"
             " AND NOT EXISTS (SELECT 1 FROM pending_question q WHERE q.job_id = m.job_id)"
             " AND NOT EXISTS (SELECT 1 FROM task t WHERE t.key = m.job_id"
             " AND t.status IN ('pending', 'running')"
-            " AND t.type IN ('auto_apply','documents','documents_ready','form_check','apply','submit'))"
-            " ORDER BY m.score DESC, j.first_seen_at DESC, m.job_id",
+            " AND t.type IN ('auto_apply','resume_preflight','documents','documents_ready',"
+            " 'form_check','apply','submit'))"
+            " ORDER BY m.score DESC, coalesce(j.posted_at, j.first_seen_at) DESC, m.job_id",
             (version, threshold, to_iso(since)),
         )
         return [str(row[0]) for row in rows]

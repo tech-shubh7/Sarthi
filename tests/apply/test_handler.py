@@ -2,6 +2,7 @@
 
 import sqlite3
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -10,7 +11,7 @@ import pytest
 
 from sarthi.apply.adapters import FillError, PostingClosedError
 from sarthi.apply.agent import LoginWallError
-from sarthi.apply.engine import EnginePausedError, FillResult, SubmitResult
+from sarthi.apply.engine import EnginePausedError, FillResult, ResumeRoute, SubmitResult
 from sarthi.apply.handler import Applier, needs_login, site_of
 from sarthi.apply.linkedin import LimitReachedError, LoginNeededError
 from sarthi.chat.applying import ApplyingFlow, preview_text
@@ -544,11 +545,12 @@ async def test_auto_apply_sends_a_clean_fill_without_a_tap(
 
 
 @pytest.mark.parametrize(
-    ("report", "sent"),
+    ("report", "attached", "sent"),
     [
-        ({"tailored_by_ai": True, "changes": [{"where": "summary", "before": "a", "after": "b"}]}, True),
-        ({"tailored_by_ai": True, "changes": []}, False),  # the AI changed nothing: the same resume
-        ({"tailored_by_ai": False, "changes": []}, False),  # the AI never answered
+        ({"tailored_by_ai": True, "changes": [{"where": "summary"}]}, True, True),
+        ({"tailored_by_ai": True, "changes": [{"where": "summary"}]}, False, False),
+        ({"tailored_by_ai": True, "changes": []}, True, False),
+        ({"tailored_by_ai": False, "changes": []}, True, False),
     ],
 )
 async def test_with_tailoring_on_auto_apply_sends_only_a_really_tailored_resume(
@@ -558,16 +560,22 @@ async def test_with_tailoring_on_auto_apply_sends_only_a_really_tailored_resume(
     tmp_path: Path,
     clock: FakeClock,
     report: dict[str, Any],
+    attached: bool,
     sent: bool,
 ) -> None:
     job_id = job_at(job_store, LEVER, docs=False)
     record = DocumentRecord(job_id, PROFILE.version, "documents/r.pdf", "documents/c.pdf", report=report)
     DocumentStore(conn).save(record)
-    worker, chats = auto_applier(conn, job_store, queue, tmp_path, FakeEngine(FILLED), clock)
+    worker, chats = auto_applier(
+        conn, job_store, queue, tmp_path, FakeEngine(replace(FILLED, resume_attached=attached)), clock
+    )
     worker.tailored_only = True
     chats.set_auto(job_id, on=True)
     await worker.handle_apply(TaskRecord(1, names.APPLY, job_id, {}, 1))
-    assert (queue.claim([names.SUBMIT]) is not None) is sent
+    task = queue.claim([names.SUBMIT])
+    assert (task is not None) is sent
+    if task is not None:
+        assert task.payload["resume_attached"] is True
     if not sent:  # the filled form waits for the user's Submit, saying why
         preview = queue.claim([names.APPLY_PREVIEW])
         assert preview is not None
@@ -892,3 +900,59 @@ async def test_auto_submit_holds_a_form_filled_for_an_older_profile(
     record = store.get(job_id)
     assert record is not None and record.status is ApplicationStatus.NEEDS_HUMAN
     assert "profile changed" in record.detail and engine.closed == [job_id]
+
+
+@pytest.mark.parametrize("route", [ResumeRoute.SAVED, ResumeRoute.UPLOAD, ResumeRoute.UNKNOWN])
+async def test_preflight_only_queues_documents_for_verified_uploads(
+    conn: sqlite3.Connection,
+    job_store: JobStore,
+    queue: TaskQueue,
+    tmp_path: Path,
+    clock: FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    route: ResumeRoute,
+) -> None:
+    url = "https://www.shine.com/jobs/42"
+    job_id = job_at(job_store, url, docs=False)
+    engine = FakeEngine(FILLED)
+    engine.walks = True
+
+    async def inspect(selected_job: str, target: str) -> tuple[ResumeRoute, str]:
+        assert (selected_job, target) == (job_id, url)
+        return route, url
+
+    monkeypatch.setattr(engine, "inspect_resume_route", inspect, raising=False)
+    worker = applier(conn, job_store, queue, tmp_path, engine, clock)
+    worker.tailored_only = True
+    await worker.preflight_documents(TaskRecord(1, names.RESUME_PREFLIGHT, job_id, {"apply": True}, 1))
+    task = queue.claim([names.DOCUMENTS])
+    if route is ResumeRoute.UPLOAD:
+        assert task is not None and task.payload == {"apply": True, "resume_upload_url": url}
+    else:
+        assert task is None
+        record = worker.applications.get(job_id)
+        assert record is not None and record.status is ApplicationStatus.NEEDS_HUMAN
+        assert ("saved profile" in record.detail) is (route is ResumeRoute.SAVED)
+
+
+async def test_legacy_auto_submit_with_no_attachment_evidence_is_held(
+    conn: sqlite3.Connection, job_store: JobStore, queue: TaskQueue, tmp_path: Path, clock: FakeClock
+) -> None:
+    engine = FakeEngine(FILLED)
+    job_id = job_at(job_store, LEVER, docs=False)
+    DocumentStore(conn).save(
+        DocumentRecord(
+            job_id,
+            PROFILE.version,
+            "documents/r.pdf",
+            "documents/c.pdf",
+            report={"tailored_by_ai": True, "changes": [{"where": "summary"}]},
+        )
+    )
+    worker = applier(conn, job_store, queue, tmp_path, engine, clock)
+    worker.tailored_only = True
+    worker.applications.record(job_id, ApplicationStatus.FILLED, site="jobs.lever.co")
+    await worker.handle_submit(TaskRecord(1, names.SUBMIT, job_id, {"auto": True, "code": "ABC"}, 1))
+    record = worker.applications.get(job_id)
+    assert record is not None and record.status is ApplicationStatus.NEEDS_HUMAN
+    assert "could not verify" in record.detail and engine.closed == [job_id]

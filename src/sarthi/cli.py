@@ -143,7 +143,11 @@ def dashboard() -> None:
         raise typer.Exit(code=1)
     try:
         server = make_server(
-            settings.db_path, settings.dashboard_port, host=settings.dashboard_host, sites=site_map()
+            settings.db_path,
+            settings.dashboard_port,
+            host=settings.dashboard_host,
+            sites=site_map(),
+            data_dir=settings.data_dir,
         )
     except NoFreePortError as error:
         typer.echo(f"Cannot start the dashboard: {error}", err=True)

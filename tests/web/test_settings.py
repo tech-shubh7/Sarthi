@@ -14,7 +14,7 @@ from sarthi.web.actions import Controls, MailSettings, MatchBatch, Pending
 from sarthi.web.app import create_app, read_only
 from sarthi.web.settings_form import form_values, profile_from_form
 from tests.conftest import FakeClock
-from tests.matching.conftest import make_job
+from tests.matching.conftest import make_job, make_profile
 
 HERE = {"origin": "http://127.0.0.1"}
 PROFILE = Profile(
@@ -624,3 +624,22 @@ def test_settings_sections_only_include_their_own_form(client: TestClient) -> No
     automation = client.get("/settings/automation").text
     assert 'action="/settings/profile"' in profile and 'action="/settings/alerts"' not in profile
     assert 'action="/settings/alerts"' in automation and 'action="/settings/profile"' not in automation
+
+
+def test_job_age_and_salary_range_survive_unrelated_profile_edits() -> None:
+    from sarthi.web.settings_form import form_values, profile_from_form  # noqa: PLC0415
+
+    current = make_profile(
+        home_country="GB",
+        max_job_age_days=30,
+        min_salary={"currency": "GBP", "minimum": 48_000.50, "maximum": 65_000},
+    )
+    values = form_values(current)
+    assert values["job_age"] == "30"
+    assert values["salary_max"] == "GBP 65,000.00 / year"
+    values["roles"] = "Staff Nurse"
+    saved = profile_from_form(values, current)
+    assert not saved.errors
+    assert saved.profile is not None
+    assert saved.profile.preferences.max_job_age_days == 30
+    assert saved.profile.preferences.min_salary == current.preferences.min_salary

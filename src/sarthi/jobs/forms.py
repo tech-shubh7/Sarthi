@@ -656,13 +656,22 @@ def _decline(options: tuple[str, ...]) -> str | None:
     return next((o for o in options if _DECLINE.search(norm(o))), None)
 
 
+def resume_field(form_field: FormField) -> bool:
+    """Whether an input explicitly asks for a résumé or CV."""
+    return (
+        form_field.type == "file"
+        and not re.search(r"\bcover\b", form_field.label, re.I)
+        and bool(re.search(r"\b(?:resume|résumé|curriculum vitae|cv)\b", form_field.label, re.I))
+    )
+
+
 def suggest(form_field: FormField, ctx: FormContext) -> Suggestion | None:  # noqa: PLR0911, PLR0912  (ordered sources)
     """The value for one field, or None when only the user can answer it."""
     label = norm(form_field.label)
     if form_field.type == "file":
         if "cover" in label:
             return Suggestion(ctx.cover_file, "file") if ctx.cover_file else None
-        if re.search(r"resume|\bcv\b", label):
+        if resume_field(form_field):
             return Suggestion(ctx.resume_file, "file") if ctx.resume_file else None
         return None
     home = ctx.applicant.home_country

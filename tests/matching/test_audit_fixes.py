@@ -1,5 +1,7 @@
 """Mistakes found by a manual audit of 557 real matches (2026-11-28), each pinned so it stays fixed."""
 
+from datetime import timedelta
+
 import pytest
 
 from sarthi.ai.scoring import AiScore, MatchAnswers, MustHave, combine
@@ -56,10 +58,11 @@ async def test_title_years_cannot_hide_the_stricter_body_requirement() -> None:
     assert "7.5+ years" in (result.outcome.hidden_because or "")
 
 
-async def test_a_small_experience_gap_cannot_auto_apply_even_if_ai_says_perfect() -> None:
+async def test_a_stated_experience_gap_is_hidden_before_ai_scoring() -> None:
     job = make_job(description="Minimum 3 years of professional experience. " + "Build Python APIs. " * 30)
-    result = await evaluate(job, make_profile(years_experience=2.5), NOW, ai=SaysPerfect())
-    assert (result.decision, result.outcome.rule) == (Decision.DIGEST, "experience_gap")
+    ai = SaysPerfect()
+    result = await evaluate(job, make_profile(years_experience=2.5), NOW, ai=ai)
+    assert (result.decision, result.outcome.rule, ai.calls) == (Decision.HIDE, "not_eligible", 0)
 
 
 async def test_even_a_long_excerpt_is_unread() -> None:
@@ -178,3 +181,61 @@ def test_listing_preflight_does_not_dismiss_a_grade_the_full_posting_can_explain
     assert check_rules(
         listing.model_copy(update={"description": "1 year of work experience"}), candidate
     ).eligible
+
+
+@pytest.mark.parametrize(
+    ("post", "decision", "why"),
+    [
+        ({"description": "Salary: 3 to 4 LPA"}, Decision.HIDE, "below your 500,000 minimum"),
+        (
+            {"salary": {"currency": "INR", "period": "month", "maximum": 40000}},
+            Decision.HIDE,
+            "below your 500,000 minimum",
+        ),
+        (
+            {"description": "Salary: INR 25,000 - INR 35,000 per month"},
+            Decision.HIDE,
+            "below your 500,000 minimum",
+        ),
+        ({"salary": {"currency": "USD", "maximum": 65000}}, Decision.DIGEST, "Pay is unverified"),
+        ({"salary": None}, Decision.DIGEST, "Pay is unverified"),
+        ({"salary": {"currency": "INR", "period": "month", "maximum": 50000}}, Decision.ALERT, ""),
+        ({"posted_at": NOW - timedelta(days=10), "fetched_at": NOW}, Decision.HIDE, "Published more than"),
+    ],
+)
+async def test_salary_floor_and_publication_date_gate_strong_matches(post, decision, why) -> None:
+    description = post.get("description", "")
+    job = make_job(**(post | {"description": description + "\n" + "Build Python APIs at scale. " * 30}))
+    profile = make_profile(min_salary={"currency": "INR", "minimum": 500000})
+    result = await evaluate(job, profile, NOW, ai=SaysPerfect())
+    assert result.decision is decision
+    assert why in " ".join((result.outcome.hidden_because or "", *result.notes))
+
+
+@pytest.mark.parametrize(
+    ("days", "years", "home", "currency", "salary", "expected"),
+    [
+        (3, 5, "US", "USD", "Salary: USD 75k per year", Decision.HIDE),
+        (30, 5, "US", "USD", "Salary: USD 75k per year", Decision.ALERT),
+        (30, 1, "DE", "EUR", "Gehalt: EUR 75.000 pro Jahr", Decision.HIDE),
+        (30, 5, "DE", "EUR", "Gehalt: EUR 85.000 pro Jahr", Decision.HIDE),
+        (30, 5, "CA", "CAD", "Salary: CA$ 75k per year", Decision.ALERT),
+        (30, 5, "AU", "AUD", "Salary: AUD 75k per year", Decision.ALERT),
+        (30, None, "GB", "GBP", "Pay: GBP 75k per year", Decision.DIGEST),
+    ],
+)
+async def test_matching_uses_each_profiles_age_pay_range_and_experience(
+    days: int, years: float | None, home: str, currency: str, salary: str, expected: Decision
+) -> None:
+    profile = make_profile(
+        home_country=home,
+        max_job_age_days=days,
+        years_experience=years,
+        min_salary={"currency": currency, "minimum": 60_000, "maximum": 80_000},
+    )
+    job = make_job(
+        country_codes=[home],
+        posted_at=NOW - timedelta(days=8),
+        description=f"Requires 2 years of work experience.\n{salary}\n" + "Build APIs in Python. " * 30,
+    )
+    assert (await evaluate(job, profile, NOW, ai=SaysPerfect())).decision is expected

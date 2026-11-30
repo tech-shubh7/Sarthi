@@ -86,7 +86,7 @@ WITH questions AS (
            END AS queue_status
     FROM task t
     WHERE t.status IN ('pending', 'running') AND (
-        t.type IN ('form_check', 'apply', 'submit')
+        t.type IN ('resume_preflight', 'form_check', 'apply', 'submit')
         OR (t.type IN ('documents', 'documents_ready') AND json_extract(t.payload, '$.apply') = 1)
         OR (t.type = 'auto_apply' AND EXISTS (
             SELECT 1 FROM app_state s WHERE s.key = 'auto_apply.job.' || t.key AND s.value = '1'
@@ -105,7 +105,7 @@ WITH questions AS (
                WHEN a.status IN ('submitted', 'applied_by_user') THEN 'submitted'
                WHEN a.status = 'needs_human' AND (
                    a.detail LIKE :unconfirmed OR lower(a.detail) LIKE '%it may have been sent%'
-               ) THEN 'verify'
+               ) THEN CASE WHEN u.status = 'skipped' THEN 'stopped' ELSE 'verify' END
                WHEN q.count > 0 THEN 'input'
                WHEN t.job_id IS NOT NULL THEN 'queued'
                WHEN a.status = 'filled' THEN 'input'
@@ -124,6 +124,7 @@ WITH questions AS (
            END AS stage
     FROM keys JOIN job j ON j.id = keys.job_id
     LEFT JOIN application a ON a.job_id = keys.job_id
+    LEFT JOIN job_user u ON u.job_id = keys.job_id
     LEFT JOIN questions q ON q.job_id = keys.job_id LEFT JOIN active t ON t.job_id = keys.job_id
 )
 """

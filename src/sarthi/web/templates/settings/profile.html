@@ -60,6 +60,8 @@
     <div class="cols">
       {{ field('years', 'Years of work experience', '0 for a fresher', placeholder='1.5') }}
       {{ field('salary', 'Minimum salary', 'Empty for none. Forms asking your expected salary get this', placeholder='6 LPA, 80k GBP, USD 120000') }}
+      {{ field('salary_max', 'Maximum salary', 'Optional. Use the same currency and pay period as the minimum', placeholder='USD 150000') }}
+      {{ field('job_age', 'Maximum posting age (days)', 'Uses the publication date when available', placeholder='7') }}
     </div>
   </div>
 

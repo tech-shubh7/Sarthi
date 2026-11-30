@@ -331,10 +331,15 @@ async def prepare(page: Page, adapter: Adapter) -> None:
         await page.wait_for_function(_HYDRATED_JS, timeout=HYDRATE_TIMEOUT_MS)
 
 
+async def scan_fields(page: Page, adapter: Adapter) -> list[FormField]:
+    """Describe inputs already on the page without interacting with controls."""
+    return _fields(await page.evaluate(SCAN_JS, adapter.scan_config()))
+
+
 async def discover(page: Page, adapter: Adapter) -> list[FormField]:
     """Every question on the form, in order, with its options (opening static dropdowns to read them)."""
     await prepare(page, adapter)
-    fields = _fields(await page.evaluate(SCAN_JS, adapter.scan_config()))
+    fields = await scan_fields(page, adapter)
     out: list[FormField] = []
     for f in fields:
         if f.type == "combobox" and not (adapter.search_label and adapter.search_label.search(f.label)):

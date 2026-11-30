@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from sarthi.jobs.countries import ALL as _ISO_NAMES
 from sarthi.jobs.geo import first_country, location_codes, resolve_place
 from sarthi.jobs.models import Salary, SalaryPeriod
+from sarthi.jobs.pay import number_amount
 from sarthi.profile.models import RemotePreference
 
 NONE_WORDS = frozenset({"none", "no", "nothing", "skip", "-", "na", "n/a", "nil"})
@@ -89,18 +90,6 @@ _HOME_CURRENCY = {
     "TR": "TRY",
 }  # fmt: skip
 _DOLLAR_COUNTRIES = frozenset({"CA", "AU", "SG", "NZ", "HK"})  # where "$" is the local dollar
-
-
-def _amount(text: str) -> float:
-    """A typed amount: "1,20,000", "120,000.50", and the European "60.000" and "60.000,50"."""
-    if "," in text and "." in text:
-        decimal = "." if text.rfind(".") > text.rfind(",") else ","
-    elif re.fullmatch(r"\d{1,3}(?:\.\d{3})+", text):
-        decimal = ","  # "60.000": sixty thousand, with dots grouping the thousands
-    else:
-        decimal = "."
-    grouping = "," if decimal == "." else "."
-    return float(text.replace(grouping, "").replace(decimal, "."))
 
 
 def is_none(text: str) -> bool:
@@ -245,7 +234,7 @@ def parse_salary(text: str, home_country: str) -> Salary | None:
     period = _PERIODS.get((match["period"] or "").lower(), SalaryPeriod.YEAR)
     unit = (match["unit"] or "").lower().rstrip("s")
     # "1.5 lakh" is one and a half; a bare "60.000" is sixty thousand as much of Europe writes it.
-    amount = _amount(match["amount"]) if not unit else float(match["amount"].replace(",", ""))
+    amount = number_amount(match["amount"])
     raw_currency = (match["cur1"] or match["cur2"] or match["sym2"] or "").lower().rstrip(".")
     if raw_currency == "rs":
         raw_currency = "inr"

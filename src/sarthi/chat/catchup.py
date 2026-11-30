@@ -83,6 +83,8 @@ class CatchUp:
         *,
         send_job: SendJob,
         clock: Clock = utcnow,
+        match_since: Callable[[], datetime | None] = lambda: None,
+        profile_version: Callable[[], str | None] = lambda: None,
         rng: random.Random | None = None,
     ) -> None:
         """Send with ``api``; ``send_job`` sends a job card with buttons; ``rng`` spaces batch applies."""
@@ -94,6 +96,8 @@ class CatchUp:
         self.queue = queue
         self._send_job = send_job
         self._clock = clock
+        self._match_since = match_since
+        self._profile_version = profile_version
 
     def running(self) -> bool:
         """True while a catch-up is collecting results (single alerts wait for the batch)."""
@@ -144,9 +148,14 @@ class CatchUp:
 
     def _rows(self, since: datetime) -> list[Row]:
         rows: list[Row] = []
+        cutoff, version = self._match_since(), self._profile_version()
         for job_id in self.jobs.ids_active_since(since):
             match = self.matches.get(job_id)
             if match is None or match.decision not in ("alert", "digest"):
+                continue
+            if version is not None and match.profile_version != version:
+                continue
+            if cutoff is not None and not self.jobs.is_recent(job_id, cutoff):
                 continue
             if self.chats.job_status(job_id) in _DONE_STATUSES:
                 continue

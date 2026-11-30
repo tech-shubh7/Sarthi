@@ -11,6 +11,8 @@ from pydantic import SecretStr
 from sarthi.app import App, WebActions, build
 from sarthi.chat.questions import ASKING_KEY
 from sarthi.config import Settings
+from sarthi.db.application_dashboard import ApplicationDashboard, ApplicationFilters, ApplicationView
+from sarthi.db.applications import UNCONFIRMED_PREFIX, ApplicationStatus
 from sarthi.db.chat import JobStatus
 from sarthi.db.documents import DocumentRecord, DocumentStore
 from sarthi.db.inbox import InboxQueries
@@ -260,8 +262,6 @@ def test_notices_are_plain_text_and_only_the_newest_are_kept(conn: Any, clock: F
 
 async def test_not_a_fit_closes_a_job_even_after_apply(sarthi: App) -> None:
     """2026-11-29: a hand-over page had only "I applied"; a closed or wrong job had no way out."""
-    from sarthi.db.applications import ApplicationStatus  # noqa: PLC0415
-
     web = WebActions(sarthi)
     job_id = _job(sarthi)
     sarthi.bot.choose(job_id, "apply")
@@ -271,3 +271,64 @@ async def test_not_a_fit_closes_a_job_even_after_apply(sarthi: App) -> None:
     assert record is not None and record.status is ApplicationStatus.FAILED
     assert "not a fit" in (record.detail or "")
     assert not web.dismiss("no-such-job")
+
+
+@pytest.mark.parametrize(
+    "detail", [UNCONFIRMED_PREFIX + "No confirmation.", "Check whether it may have been sent."]
+)
+async def test_not_a_fit_archives_verify_without_losing_submission_protection(
+    sarthi: App, detail: str
+) -> None:
+    job_id = _job(sarthi)
+    web = WebActions(sarthi)
+    applications = sarthi.applier.applications
+    applications.record(job_id, ApplicationStatus.NEEDS_HUMAN, detail=detail)
+    board = ApplicationDashboard(sarthi.conn)
+    verify = ApplicationFilters(ApplicationView.VERIFY)
+    closed = ApplicationFilters(ApplicationView.STOPPED)
+    assert [row.job_id for row in board.rows(verify, 10, 0)] == [job_id]
+    assert web.dismiss(job_id)
+    assert board.count_filtered(verify) == 0
+    assert [(row.job_id, row.detail) for row in board.rows(closed, 10, 0)] == [(job_id, detail)]
+    record = applications.get(job_id)
+    assert record is not None and record.unconfirmed
+    assert web.mark_applied(job_id)
+    assert board.count_filtered(closed) == 0
+    assert board.counts().get(ApplicationView.SUBMITTED) == 1
+
+
+async def test_document_worker_checks_upload_before_making_documents(
+    sarthi: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = _job(sarthi)
+    sarthi.applier.tailored_only = True
+    made: list[str] = []
+
+    async def make(task: TaskRecord) -> None:
+        made.append(task.key)
+
+    monkeypatch.setattr(sarthi.documents, "handle", make)
+    await sarthi.prepare_documents(TaskRecord(1, names.DOCUMENTS, job_id, {"apply": True}, 1))
+    preflight = sarthi.queue.claim([names.RESUME_PREFLIGHT])
+    assert preflight is not None and preflight.key == job_id
+    assert not made
+    await sarthi.prepare_documents(TaskRecord(2, names.DOCUMENTS, job_id, {"apply": False}, 1))
+    assert made == [job_id]
+
+
+@pytest.mark.parametrize("dated", [True, False])
+async def test_auto_submit_uses_the_current_profile_job_age(
+    sarthi: App, clock: FakeClock, dated: bool
+) -> None:
+    profile = make_profile(max_job_age_days=3)
+    save_profile(profile_path(sarthi.settings.data_dir), profile)
+    job = make_job(posted_at=clock() if dated else None)
+    job_id = sarthi.bot.jobs.save(job).job_id
+    clock.advance(timedelta(days=4).total_seconds())
+    sarthi.bot.jobs.save(job)
+    task = TaskRecord(1, names.SUBMIT, job_id, {"auto": True, "profile_version": profile.version}, 1)
+    await sarthi.applier.handle_submit(task)
+    record = sarthi.applier.applications.get(job_id)
+    assert record is not None and record.status is ApplicationStatus.NEEDS_HUMAN
+    expected = "Published more than 3 days ago" if dated else "first seen outside your job age window"
+    assert record.detail is not None and expected in record.detail

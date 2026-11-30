@@ -69,6 +69,10 @@ def test_form_only_facts_never_change_the_version() -> None:
     assert filled.preferences.notice_days == 30
 
 
+def test_custom_job_age_changes_profile_version() -> None:
+    assert Profile(preferences=prefs(max_job_age_days=30)).version != Profile(preferences=prefs()).version
+
+
 def test_save_and_load_is_atomic_and_private(tmp_path: Path) -> None:
     path = profile_path(tmp_path / "data")
     assert load_profile(path) is None

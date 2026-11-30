@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from playwright.async_api import Error as PlaywrightError
+
 from sarthi.apply import adapters, keeper, linkedin, naukri, redirects
 from sarthi.apply.adapters import FillError, PostingClosedError
 from sarthi.apply.agent import LoginWallError
@@ -26,6 +28,7 @@ from sarthi.apply.engine import (
     ApplyEngine,
     EnginePausedError,
     FillResult,
+    ResumeRoute,
     SubmitResult,
 )
 from sarthi.apply.external import ExternalApplyError
@@ -62,6 +65,7 @@ LOGIN_BOARDS = (
 BOARD_MANUAL = (
     "Open this job on the site and submit it yourself. Browser automation is disabled for job boards."
 )
+NO_RESUME_UPLOAD = "Sarthi could not verify a tailored résumé attachment for this application."
 LIMIT_WAIT_S = 6 * 3600
 PAUSED_WAIT_S = 60  # a browser window (a login, a form finished by hand) holds the profile
 DAY = timedelta(days=1)
@@ -271,6 +275,53 @@ class Applier:
             return True
         return False
 
+    async def preflight_documents(self, task: TaskRecord) -> None:
+        """Queue tailored documents only once this job exposes a résumé upload."""
+        await self.resolve_target(task.key)
+        job = self.jobs.get(task.key)
+        if job is None or self.skip_application_documents(task.key):
+            return
+        url = str(job.apply_url or job.url)
+        try:
+            route, target = await self.engine.inspect_resume_route(task.key, url)
+        except EnginePausedError:
+            raise DeferError(PAUSED_WAIT_S) from None
+        except LoginNeededError:
+            self._login_wall(task.key, url)
+            return
+        except PostingClosedError as error:
+            self.applications.record(task.key, ApplicationStatus.FAILED, site=site_of(url), detail=str(error))
+            self._result(task.key, "closed", str(error), url=url)
+            return
+        except (FillError, PlaywrightError) as error:
+            reason = str(error).splitlines()[0][:200]
+            self._hand_over(task.key, url, f"Could not inspect the application before tailoring. {reason}")
+            return
+        if self._skipped(task.key):
+            return
+        if route is ResumeRoute.UPLOAD:
+            self.jobs.set_apply_url(task.key, target)
+            checked_job = self.jobs.get(task.key)
+            if checked_job is None or checked_job.apply_url is None:
+                return
+            target = str(checked_job.apply_url)
+            self.queue.enqueue(
+                names.DOCUMENTS,
+                task.key,
+                {**task.payload, "resume_upload_url": target},
+                priority=Priority.ALERT,
+            )
+        elif route is ResumeRoute.SAVED:
+            self._hand_over(
+                task.key, url, "This application uses the saved profile or résumé. No new résumé was made."
+            )
+        else:
+            self._hand_over(
+                task.key,
+                url,
+                "Could not verify a résumé upload before applying. Open the application to check.",
+            )
+
     def _skipped(self, job_id: str) -> bool:
         return self.chats is not None and self.chats.job_status(job_id) is JobStatus.SKIPPED
 
@@ -338,7 +389,7 @@ class Applier:
                 names.SUBMIT, task.key, {"code": result.code, "approved": True}, priority=Priority.SUBMIT
             )
             return
-        held = self._untailored(task.key) if (auto_refill or auto) else ""
+        held = self._untailored(task.key, result.resume_attached) if (auto_refill or auto) else ""
         if not held and (auto_refill or (auto and (not board or self.auto_on_boards()))):
             # Every answer came from the profile, a saved answer or the posting (questions only the user can
             # answer stop above); a job board only when the user included them: sent without a tap.
@@ -346,6 +397,7 @@ class Applier:
                 "code": result.code,
                 "auto": True,
                 "profile_version": profile.version,
+                **({"resume_attached": True} if result.resume_attached else {}),
                 **({"auto_refill": True} if auto_refill else {}),
             }
             self.queue.enqueue(names.SUBMIT, task.key, submission, priority=Priority.SUBMIT)
@@ -358,11 +410,12 @@ class Applier:
                 "screenshot": self._relative(result.screenshot),
                 "filled": ([("Not sent by itself", held)] if held else []) + result.filled[:30],
                 "system": result.adapter,
+                "resume_attached": result.resume_attached,
             },
             priority=Priority.APPLY,
         )
 
-    def _untailored(self, job_id: str) -> str:
+    def _untailored(self, job_id: str, resume_attached: bool) -> str:
         """Why auto-apply must not send this job's resume by itself ("" when it may)."""
         if not self.tailored_only:
             return ""
@@ -374,6 +427,8 @@ class Applier:
             return (
                 "the tailored resume has no changes for this job (same as yours); check it and press Submit"
             )
+        if not resume_attached:
+            return NO_RESUME_UPLOAD
         return ""
 
     def _manual_reason(self, url: str) -> str:
@@ -517,7 +572,8 @@ class Applier:
             reason: str | None = "Your profile changed after the form was filled. Review it before applying."
         else:
             reason = self._auto_hold_reason(task.key, profile)
-        if reason is None:
+        reason = reason or self._untailored(task.key, task.payload.get("resume_attached") is True)
+        if not reason:
             return False
         await self.engine.close_job(task.key)
         self._hand_over(task.key, url, reason)

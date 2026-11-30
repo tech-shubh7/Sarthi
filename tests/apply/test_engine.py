@@ -10,7 +10,7 @@ import pytest
 
 from sarthi.apply import adapters
 from sarthi.apply.adapters import THANKS, PostingClosedError, adapter_for, apply_url, is_workday
-from sarthi.apply.engine import ApplyEngine, EnginePausedError, FillError
+from sarthi.apply.engine import ApplyEngine, EnginePausedError, FillError, ResumeRoute
 from sarthi.jobs.forms import Applicant, FormContext
 
 FORMS = Path(__file__).parent / "forms"
@@ -49,6 +49,7 @@ async def test_fill_then_submit_with_the_code(engine: ApplyEngine, resume: Path)
     filled = dict(result.filled)
     assert filled["First name"] == "Asha"
     assert filled["Resume/CV"] == "Asha_Rao_Resume.pdf"
+    assert result.resume_attached
     assert filled["Are you legally authorized to work in India?"] == "Yes"
     assert filled["Gender"] == "I don't wish to answer"
     assert result.blanks == [] and result.failed == []
@@ -367,3 +368,42 @@ def local_site() -> Iterator[str]:
         finally:
             server.shutdown()
             thread.join()
+
+
+async def test_resume_preflight_finds_a_real_upload_without_filling_or_submitting(
+    engine: ApplyEngine,
+) -> None:
+    route, _ = await engine.inspect_resume_route("probe", url("basic.html"))
+    assert route is ResumeRoute.UPLOAD
+    assert not engine.can_submit("probe", "anything")
+
+
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        ("<form><button>Apply with your saved profile</button></form>", ResumeRoute.SAVED),
+        ('<form><label><input type="radio" checked>Existing_Resume.pdf</label></form>', ResumeRoute.SAVED),
+        ('<form><label for="f">Cover letter</label><input id="f" type="file"></form>', ResumeRoute.UNKNOWN),
+        ("<form><button>Apply now</button></form>", ResumeRoute.UNKNOWN),
+        ('<form><label for="f">Résumé</label><input id="f" type="file" required></form>', ResumeRoute.UPLOAD),
+    ],
+)
+async def test_preflight_uses_evidence_on_each_page(
+    engine: ApplyEngine, tmp_path: Path, markup: str, expected: ResumeRoute
+) -> None:
+    page = tmp_path / "posting.html"
+    page.write_text(f"<meta charset='utf-8'>{markup}", encoding="utf-8")
+    route, _ = await engine.inspect_resume_route("job", page.as_uri())
+    assert route is expected
+
+
+async def test_preflight_follows_a_public_employer_link_without_pressing_apply(
+    engine: ApplyEngine, tmp_path: Path
+) -> None:
+    board = tmp_path / "board.html"
+    employer = tmp_path / "employer.html"
+    board.write_text('<a href="employer.html">Apply on company website</a>', encoding="utf-8")
+    employer.write_text(
+        '<form><label for="cv">Resume</label><input id="cv" type="file"></form>', encoding="utf-8"
+    )
+    assert await engine.inspect_resume_route("job", board.as_uri()) == (ResumeRoute.UPLOAD, employer.as_uri())

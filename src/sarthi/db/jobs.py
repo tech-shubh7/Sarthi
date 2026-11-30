@@ -126,6 +126,16 @@ class JobStore:
         )
         return [str(row["id"]) for row in rows]
 
+    def is_recent(self, job_id: str, since: datetime) -> bool:
+        """Whether the publication time, or discovery time if missing, is within the window."""
+        return (
+            self._conn.execute(
+                "SELECT 1 FROM job WHERE id = ? AND coalesce(posted_at, first_seen_at) >= ?",
+                (job_id, to_iso(since)),
+            ).fetchone()
+            is not None
+        )
+
     def role_key_of(self, job_id: str) -> str | None:
         """The job's company+role key (the same role posted twice shares it), or None."""
         row = self._conn.execute("SELECT role_key FROM job WHERE id = ?", (job_id,)).fetchone()

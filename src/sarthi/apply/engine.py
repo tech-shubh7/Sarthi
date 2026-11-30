@@ -17,9 +17,10 @@ import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, Request, Route, async_playwright
 from playwright.async_api import Error as PlaywrightError
@@ -31,7 +32,7 @@ from sarthi.apply.adapters import Adapter, FillError, PostingClosedError
 if TYPE_CHECKING:
     from playwright._impl._api_structures import SetCookieParam
 from sarthi.apply.agent import SIGN_IN_TO_APPLY, ApplicationBrowser, Walked
-from sarthi.jobs.forms import FormContext, FormField, suggest
+from sarthi.jobs.forms import FormContext, FormField, resume_field, suggest
 from sarthi.jobs.net import is_public_url
 
 log = logging.getLogger(__name__)
@@ -90,6 +91,7 @@ class FillResult:
     captcha: bool = False
     screenshot: Path | None = None
     code: str = ""
+    resume_attached: bool = False
 
 
 @dataclass
@@ -109,6 +111,35 @@ class _Open:
     url: str = ""
     blanks: int = 0
     touched: float = field(default_factory=time.monotonic)
+
+
+class ResumeRoute(StrEnum):
+    """What the job's application page explicitly exposes before filling it."""
+
+    UPLOAD = "upload"
+    SAVED = "saved"
+    UNKNOWN = "unknown"
+
+
+_SAVED_APPLICATION = re.compile(
+    r"\b(?:apply with (?:your|my) (?:[\w-]+ )?profile|"
+    r"(?:use|apply with) (?:your|my|the) (?:saved|indeed|existing) (?:resume|résumé|cv)|"
+    r"use a file already uploaded to your profile|"
+    r"(?:your|the) (?:current|default|saved) (?:resume|résumé|cv) will be (?:used|sent|shared))\b",
+    re.IGNORECASE,
+)
+_COMPANY_LINK = (
+    'a[href]:text-matches("apply on (?:the )?company (?:site|website)", "i"), '
+    'a[href][aria-label*="company website" i], a#company-site-button[href]'
+)
+
+
+def resume_route(fields: list[FormField], text: str) -> ResumeRoute:
+    """Classify from an explicit upload input or a visible statement about saved application data."""
+    uploads = [field for field in fields if resume_field(field)]
+    if _SAVED_APPLICATION.search(text) and not any(field.required for field in uploads):
+        return ResumeRoute.SAVED
+    return ResumeRoute.UPLOAD if uploads else ResumeRoute.UNKNOWN
 
 
 class ApplyEngine:
@@ -373,6 +404,71 @@ class ApplyEngine:
         """True when sites without an adapter are walked by the application browser."""
         return self.browser is not None
 
+    async def inspect_resume_route(self, job_id: str, url: str) -> tuple[ResumeRoute, str]:
+        """Inspect up to one explicit employer link, without pressing Apply or entering profile data."""
+        async with self._in_use(), self._interruptible(job_id):
+            await self._check_link(url)
+            page = await self._new_page()
+            try:
+                return await self._inspect_resume_page(page, url)
+            finally:
+                with contextlib.suppress(PlaywrightError):
+                    await page.close()
+
+    async def _visible_resume_route(self, page: Page, adapter: Adapter, text: str) -> ResumeRoute:
+        fields = await adapters.scan_fields(page, adapter)
+        # On a form a checked radio labelled with a résumé filename is evidence of a selected saved file.
+        selected = await page.locator(
+            "form input[type=radio]:checked, [role=dialog] input[type=radio]:checked"
+        ).evaluate_all(
+            """items => items.map(item => (item.getAttribute('aria-label') ||
+                [...(item.labels || [])].map(label => label.innerText).join(' ')).trim())"""
+        )
+        if any(re.search(r"\.(?:pdf|docx?)\b", str(label), re.I) for label in selected):
+            text += "\nThe saved resume will be used."
+        route = resume_route(fields, text)
+        if route is ResumeRoute.UNKNOWN and linkedin.is_linkedin(page.url):
+            upload = page.locator(linkedin.MODAL).first.locator(linkedin.UPLOAD_RESUME)
+            if any([await control.is_visible() for control in await upload.all()]):
+                return ResumeRoute.UPLOAD
+        return route
+
+    async def _inspect_resume_page(self, page: Page, url: str) -> tuple[ResumeRoute, str]:
+        target = adapters.apply_url(url)
+        for hop in range(2):
+            await self._check_link(target)
+            response = await page.goto(target, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
+            await self._check_redirects(response)
+            _gone(response, target)
+            if (await adapters.detect_captcha(page)).get("interactive"):
+                raise FillError("The application page shows a CAPTCHA.")
+            text = await adapters.body_text(page)
+            if adapters.BLOCKED_PAGE.search(text):
+                raise FillError(adapters.blocked_reason(page.url))
+            if await page.locator("input[type=password]:visible").count() or SIGN_IN_TO_APPLY.search(text):
+                raise linkedin.LoginNeededError("The application asks you to sign in.")
+            if CLOSED_TEXT.search(text):
+                raise PostingClosedError("The posting is closed.")
+            links = [link for link in await page.locator(_COMPANY_LINK).all() if await link.is_visible()]
+            if links:
+                href = await links[0].get_attribute("href")
+                if not hop and href and not href.startswith("#"):
+                    target = urljoin(page.url, href)
+                    continue
+                return ResumeRoute.UNKNOWN, page.url
+            adapter = await adapters.refine_for_page(page, adapters.adapter_for(page.url))
+            route = await self._visible_resume_route(page, adapter, text)
+            host = adapters.host_of(page.url)
+            if route is ResumeRoute.UNKNOWN and (host == "naukri.com" or host.endswith(".naukri.com")):
+                direct = page.locator("#apply-button, button.apply-button")
+                employer = page.locator(naukri.COMPANY_SITE_BUTTON)
+                if not any([await button.is_visible() for button in await employer.all()]) and any(
+                    [await button.is_visible() for button in await direct.all()]
+                ):
+                    route = ResumeRoute.SAVED
+            return route, page.url
+        return ResumeRoute.UNKNOWN, page.url
+
     async def fill(self, job_id: str, url: str, ctx: FormContext, *, one_click: bool = False) -> FillResult:
         """Open and fill the form; never submits. Re-filling voids any earlier approval.
 
@@ -437,7 +533,14 @@ class ApplyEngine:
     async def _walked(self, job_id: str, walked: Walked) -> FillResult:
         """The application browser's fill, held open for approval like any other."""
         adapter = walked.adapter()
-        result = FillResult(adapter.name, walked.filled, walked.blanks, walked.failed, walked.captcha)
+        result = FillResult(
+            adapter.name,
+            walked.filled,
+            walked.blanks,
+            walked.failed,
+            walked.captcha,
+            resume_attached=walked.resume_attached,
+        )
         result.screenshot = await self._screenshot(walked.page, job_id, "filled")
         result.code = new_code()
         self._open[job_id] = _Open(
@@ -486,7 +589,13 @@ class ApplyEngine:
                 adapter: Adapter = linkedin.LINKEDIN
                 await linkedin.open_easy_apply(page, url)
                 walked = await linkedin.walk(page, ctx, ctx.resume_file)
-                result = FillResult(adapter.name, walked.filled, walked.blanks, walked.failed)
+                result = FillResult(
+                    adapter.name,
+                    walked.filled,
+                    walked.blanks,
+                    walked.failed,
+                    resume_attached=walked.resume_attached,
+                )
                 if not walked.ready and not walked.blanks and not walked.failed:
                     result.failed.append(("Easy Apply", walked.note or "the last step was not reached"))
             else:
@@ -528,6 +637,8 @@ class ApplyEngine:
         shown = Path(suggestion.value).name if form_field.type == "file" else suggestion.value
         result.filled.append((form_field.label, shown[:200]))
         if form_field.type == "file":
+            if suggestion.value == ctx.resume_file:
+                result.resume_attached = True
             await page.wait_for_timeout(800)
 
     async def submit(

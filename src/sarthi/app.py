@@ -61,7 +61,7 @@ from sarthi.matching.learning import RECENT as LEARN_FROM
 from sarthi.matching.learning import learned_thresholds
 from sarthi.matching.rules import check_rules
 from sarthi.profile.master import load_master, master_path
-from sarthi.profile.models import Profile
+from sarthi.profile.models import DEFAULT_JOB_AGE_DAYS, Profile
 from sarthi.profile.original import keep_original
 from sarthi.profile.repair import repair
 from sarthi.profile.resume import ResumeError, extract_text
@@ -90,7 +90,7 @@ log = logging.getLogger(__name__)
 WORKER_CONCURRENCY = 3
 USER_CONCURRENCY = 2
 DOCUMENT_CONCURRENCY = 2
-BROWSER_TASKS = frozenset({names.APPLY, names.SUBMIT})
+BROWSER_TASKS = frozenset({names.RESUME_PREFLIGHT, names.APPLY, names.SUBMIT})
 BROWSER_PROFILE = "browser-profile"  # the user's site logins (LinkedIn, Naukri), kept on their computer
 _SAYING: set[asyncio.Task[Any]] = set()  # messages sent beside a browser window (kept until they finish)
 BACKGROUND_TASKS = frozenset(
@@ -100,7 +100,6 @@ MATCH_LOGIC_KEY = "matching.logic"
 ALIVE_KEY = "app.alive"  # last time a running Sarthi was seen (ISO), for catch-up after the computer was off
 AUTO_CATCHUP_AFTER = timedelta(hours=6)
 CATCHUP_POLL_S = 2.0
-REMATCH_AFTER_UPGRADE = timedelta(days=7)
 SNIPPET_CHARS = 300  # a saved description this short is a title and a line: its page is read first
 # A snippet source's text shorter than this was never filled from its page (Freehire sends ~1,000 characters,
 # and jobs it sent before 2026-11-30 were saved as complete).
@@ -151,7 +150,7 @@ class WebActions:
     def save_profile(self, profile: Profile) -> int:
         """Save it and queue recent jobs to be matched again (as a Telegram setup save does)."""
         save_profile(self._path, profile)
-        recent = self._app.bot.jobs.ids_seen_since(self._app.clock() - REMATCH_AFTER_UPGRADE)
+        recent = self._app.bot.jobs.ids_active_since(self._app.clock() - profile.preferences.max_job_age)
         for job_id in recent:
             self._app.queue.enqueue(names.MATCH, job_id, priority=Priority.BACKGROUND)
         return len(recent)
@@ -200,7 +199,7 @@ class WebActions:
         if profile is None or line is None:
             return MatchBatch()
         candidates = bot.matches.auto_apply_candidates(
-            match_version(profile), self._app.clock() - REMATCH_AFTER_UPGRADE, line
+            match_version(profile), self._app.clock() - profile.preferences.max_job_age, line
         )
         scheduled = manual = 0
         for job_id in candidates:
@@ -437,6 +436,7 @@ class App:
             names.ALERT: self.bot.handle_alert,
             names.DIGEST: self._digest,
             names.CATCHUP_REPORT: self.bot.handle_catchup_report,
+            names.RESUME_PREFLIGHT: self.applier.preflight_documents,
             names.DOCUMENTS: self.prepare_documents,
             names.DOCUMENTS_READY: self.bot.handle_documents_ready,
             names.FORM_CHECK: self.forms.handle,
@@ -455,7 +455,14 @@ class App:
 
     async def prepare_documents(self, task: TaskRecord) -> None:
         """Run document preparation when applying is still possible or documents were requested directly."""
-        if task.payload.get("apply"):
+        if task.payload.get("apply") and self.applier.tailored_only:
+            job = self.bot.jobs.get(task.key)
+            if job is None:
+                return
+            if task.payload.get("resume_upload_url") != str(job.apply_url or job.url):
+                self.queue.enqueue(names.RESUME_PREFLIGHT, task.key, task.payload, priority=Priority.ALERT)
+                return
+        elif task.payload.get("apply"):
             await self.applier.resolve_target(task.key)  # a redirect link judged by the site it leads to
         if task.payload.get("apply") and self.applier.skip_application_documents(task.key):
             return
@@ -517,14 +524,17 @@ class App:
         chats, jobs = self.bot.chats, self.bot.jobs
         if chats.get_state(MATCH_LOGIC_KEY) == LOGIC_VERSION:
             return 0
-        ids = jobs.ids_active_since(self.clock() - REMATCH_AFTER_UPGRADE)
+        profile = self.sources.profile()
+        age = profile.preferences.max_job_age if profile else timedelta(days=DEFAULT_JOB_AGE_DAYS)
+        cutoff = self.clock() - age
+        ids = jobs.ids_active_since(cutoff)
         for job_id in ids:
-            self.queue.enqueue(self._rematch_task(job_id), job_id, priority=Priority.NORMAL)
+            self.queue.enqueue(self._rematch_task(job_id, cutoff), job_id, priority=Priority.NORMAL)
         chats.set_state(MATCH_LOGIC_KEY, LOGIC_VERSION)
         log.info("matching logic changed: %d recent job(s) queued to be matched again", len(ids))
         return len(ids)
 
-    def _rematch_task(self, job_id: str) -> str:
+    def _rematch_task(self, job_id: str, cutoff: datetime) -> str:
         """``fill_text`` for a job saved before its page was read (a title or a snippet only), else ``match``.
 
         Matching it again on a title alone checks nothing the new logic reads (years asked, level, skills).
@@ -532,7 +542,7 @@ class App:
         if not self.settings.fill_text:
             return names.MATCH
         job = self.bot.jobs.get(job_id)
-        if job is None:
+        if job is None or not self.bot.jobs.is_recent(job_id, cutoff):
             return names.MATCH
         if not job.description_complete:
             return names.FILL_TEXT
@@ -1042,6 +1052,11 @@ def build(settings: Settings, clock: Clock = utcnow) -> App:
         current = profile()
         return match_version(current) if current else None
 
+    def match_since() -> datetime:
+        current = profile()
+        age = current.preferences.max_job_age if current else timedelta(days=DEFAULT_JOB_AGE_DAYS)
+        return clock() - age
+
     bot = TelegramBot(
         api,
         chats,
@@ -1051,6 +1066,7 @@ def build(settings: Settings, clock: Clock = utcnow) -> App:
         setup=setup,
         group_messages=True,
         profile_version=profile_version,
+        match_since=match_since,
         documents=DocumentStore(conn, clock=clock),
         answers=AnswerStore(conn, clock=clock),
         applications=ApplicationStore(conn, clock=clock),
@@ -1102,7 +1118,7 @@ def build(settings: Settings, clock: Clock = utcnow) -> App:
             return True
         # A complete posting can resolve an ambiguous grade, so preflight only checks listing facts.
         return check_rules(
-            job.model_copy(update={"description": ""}), current, match_experience=False
+            job.model_copy(update={"description": ""}), current, match_experience=False, now=clock()
         ).eligible
 
     filler = TextFiller(jobs, queue, Fetcher(render_js=settings.fill_render_js), should_fetch=should_fetch)
@@ -1130,13 +1146,18 @@ def build(settings: Settings, clock: Clock = utcnow) -> App:
         job = jobs.get(job_id)
         if job is None:
             return "The listing is unavailable. Review it before applying."
+        now = clock()
+        if job.posted_at is None and not jobs.is_recent(job_id, now - current.preferences.max_job_age):
+            return "This listing has no publication date and was first seen outside your job age window."
         if text := jobs.full_text(job_id):
             job = job.model_copy(update={"description": text})
-        rules = check_rules(job, current)
+        rules = check_rules(job, current, now=now)
         if rules.blockers:
             return f"Held for review after checking the current profile: {rules.blockers[0]}."
         if rules.experience_gap:
-            return "The posting asks for more experience than your profile lists. Review it before applying."
+            return "Could not verify that your experience meets the posting. Review it before applying."
+        if rules.salary_unverified:
+            return "The posting does not confirm pay within your preferences. Review it before applying."
         return None
 
     applier = Applier(
