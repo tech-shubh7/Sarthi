@@ -39,6 +39,11 @@ class FakeActions:
         self.refilled: list[str] = []
         self.finished: list[str] = []
 
+    current_match_version: str | None = None
+
+    def match_version(self) -> str | None:
+        return self.current_match_version
+
     def profile(self) -> Profile | None:
         return self.current
 
@@ -136,7 +141,7 @@ class FakeActions:
 
     ai = True
 
-    def ai_ready(self) -> bool:
+    async def ai_ready(self) -> bool:
         return self.ai
 
     # mail (reply tracking): see tests/web/test_mail_settings.py

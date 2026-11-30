@@ -6,13 +6,18 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Mapping
+from time import monotonic
 
 from sarthi.db.tasks import TaskRecord
+from sarthi.queue import names
 from sarthi.queue.tasks import DeferError, PermanentError, RetryableError, TaskQueue
 
 log = logging.getLogger(__name__)
 
 Handler = Callable[[TaskRecord], Awaitable[None]]
+_TIMED_STAGES = frozenset(
+    {names.DOCUMENTS, names.DOCUMENTS_READY, names.FORM_CHECK, names.APPLY, names.SUBMIT}
+)
 
 
 class Worker:
@@ -85,11 +90,12 @@ class Worker:
 
     async def _run_one(self, task: TaskRecord) -> None:
         where = f"{task.type}[{task.key}] attempt {task.attempts}"
+        started = monotonic()
         try:
             await self.handlers[task.type](task)
         except DeferError as deferred:
             log.info("%s deferred %.0fs", where, deferred.seconds)
-            self.queue.defer(task, deferred.seconds)
+            self.queue.defer(task, deferred.seconds, deferred.payload)
         except PermanentError as error:
             log.warning("%s failed permanently: %s", where, error)
             self.queue.fail(task, f"{type(error).__name__}: {error}")
@@ -109,3 +115,11 @@ class Worker:
             )
         else:
             self.queue.complete(task)
+        finally:
+            if task.type in _TIMED_STAGES:
+                log.info(
+                    "application stage %s: ready wait %.1fs, execution %.1fs",
+                    task.type,
+                    task.ready_wait_s,
+                    monotonic() - started,
+                )

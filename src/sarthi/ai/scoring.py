@@ -18,7 +18,7 @@ from sarthi.ai.documents import at_most
 from sarthi.ai.privacy import scrub
 from sarthi.ai.prompts import Prompt
 from sarthi.jobs.models import JobPosting
-from sarthi.jobs.requirements import range_lost, restore_ranges, too_experienced_for
+from sarthi.jobs.requirements import restore_ranges, too_experienced_for
 from sarthi.profile.models import Profile
 
 log = logging.getLogger(__name__)
@@ -227,8 +227,6 @@ def blocker_for(answers: MatchAnswers, years: float | None) -> str | None:
     if years is None:
         return None
     needed = answers.min_years_required
-    if needed is not None:
-        needed = float(range_lost(round(needed))) if needed == round(needed) else needed  # "23" = "2-3"
     if needed is not None and too_experienced_for(needed, years):
         return f"Asks for {needed:g}+ years of experience; you have {years:g}"
     if answers.seniority_fit < LEVEL_MISMATCH_BELOW and answers.confidence >= SURE_ENOUGH:
@@ -252,9 +250,7 @@ class LlmMatchScorer:
         """The AI's verdict, or None when no model can answer right now."""
         if not self._client.available:
             return None
-        text = restore_ranges(
-            job.description[:JOB_CHARS]
-        )  # "23 years" read as twenty-three hid 2-3 year jobs
+        text = restore_ranges(job.description[:JOB_CHARS])
         posting = f"Title: {restore_ranges(job.title)}\nCompany: {job.company}\n\n{text}"
         try:
             answers = await self._client.structured(

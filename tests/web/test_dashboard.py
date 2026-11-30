@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from sarthi.db.answers import AnswerStore
 from sarthi.db.applications import ApplicationStatus, ApplicationStore
 from sarthi.db.chat import ChatStore, JobStatus
+from sarthi.db.dashboard import DashboardQueries
 from sarthi.db.jobs import JobStore
 from sarthi.db.matches import MatchRecord, MatchStore
 from sarthi.db.replies import ReplyRecord, ReplyStore
@@ -290,3 +291,17 @@ def test_filter_dropdowns_apply_on_change(client: TestClient) -> None:
     assert script.status_code == 200 and "requestSubmit" in script.text
     assert "filters.js" in client.get("/activity/timeline").text
     assert "filters.js" in client.get("/applications/submitted").text
+
+
+def test_current_match_revision_controls_the_rows_counts_and_sources(
+    conn: sqlite3.Connection, job_store: JobStore, clock: FakeClock
+) -> None:
+    old = job_store.save(make_job(title="Old Result", source="indeed")).job_id
+    current = job_store.save(make_job(title="Current Result", url="https://jobs.example.com/current")).job_id
+    store = MatchStore(conn, clock=clock)
+    for job_id, version in [(old, "old"), (current, "current")]:
+        store.save(MatchRecord(job_id, version, 90, "alert", "strong", None, (), (), True))
+    queries = DashboardQueries(conn, match_version="current")
+    assert [row.job_id for row in queries.matches(("alert",), clock())] == [current]
+    assert queries.count_matches(("alert",), clock()) == 1
+    assert queries.match_sources(clock()) == ["greenhouse"]

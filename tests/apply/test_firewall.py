@@ -53,7 +53,9 @@ def test_no_documents_are_made_for_a_site_whose_firewall_refused_sarthi(
         site="in.indeed.com",
         detail=adapters.blocked_reason("https://in.indeed.com/x"),
     )
-    worker = applier(conn, job_store, queue, tmp_path, FakeEngine(FILLED), clock)
+    engine = FakeEngine(FILLED)
+    engine.walks = True
+    worker = applier(conn, job_store, queue, tmp_path, engine, clock)
     later = job_at(job_store, "https://in.indeed.com/viewjob?jk=2", company="Later", docs=False)
     assert worker.skip_application_documents(later)  # handed over, no paid resume and letter
     record = store.get(later)
@@ -61,3 +63,14 @@ def test_no_documents_are_made_for_a_site_whose_firewall_refused_sarthi(
     clock.advance(timedelta(days=2).total_seconds())
     other = job_at(job_store, "https://in.indeed.com/viewjob?jk=3", company="Much later", docs=False)
     assert not worker.skip_application_documents(other)  # a day later the site is tried again
+
+
+def test_workday_is_handed_over_before_documents(
+    conn: sqlite3.Connection, job_store: JobStore, queue: TaskQueue, tmp_path: Path, clock: FakeClock
+) -> None:
+    worker = applier(conn, job_store, queue, tmp_path, FakeEngine(FILLED), clock)
+    job = job_at(job_store, "https://example.wd1.myworkdayjobs.com/en-US/jobs/job/backend", docs=False)
+    assert worker.skip_application_documents(job)
+    record = ApplicationStore(conn, clock=clock).get(job)
+    assert record is not None and record.status is ApplicationStatus.NEEDS_HUMAN
+    assert "Workday account" in record.detail

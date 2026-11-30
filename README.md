@@ -155,10 +155,9 @@ uv run python -m sarthi run            # leave this running
 
 This is for Windows' Smart App Control ("An Application Control policy has blocked this file"). It blocks
 unsigned programs, and both the Python that uv downloads and the small `sarthi.exe` it writes are unsigned;
-python.org's Python is signed. With Smart App Control on, two parts still won't work: the company-pages
-catalog and making PDF resumes. The Sources page and the error message say so. To get everything working,
-use Option A (Docker) or [WSL](https://learn.microsoft.com/windows/wsl/install) (Ubuntu) instead; login
-windows still open on your Windows desktop either way.
+python.org's Python is signed. With Smart App Control on, Chromium prints resumes and cover letters if Typst cannot load.
+The company-pages catalog still needs DuckDB. Run Option A (Docker) or
+[WSL](https://learn.microsoft.com/windows/wsl/install) (Ubuntu) to use that catalog.
 
 ## First-time setup, step by step
 

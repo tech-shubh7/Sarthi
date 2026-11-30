@@ -36,6 +36,10 @@ class RenderError(RuntimeError):
     """Typst could not make the PDF."""
 
 
+class TypstUnavailableError(RenderError):
+    """Typst's compiled module could not load; an HTML renderer can still print."""
+
+
 def paper_for(country: str) -> str:
     """Typst's paper name for the user's home country."""
     return "us-letter" if country in LETTER_PAPER_COUNTRIES else "a4"
@@ -71,7 +75,9 @@ def _compile(template: str, data: dict[str, Any]) -> bytes:
     try:
         import typst  # noqa: PLC0415
     except (ImportError, OSError) as error:
-        raise RenderError(f"{template}: {BLOCKED} ({type(error).__name__}: {str(error)[:200]})") from None
+        raise TypstUnavailableError(
+            f"{template}: {BLOCKED} ({type(error).__name__}: {str(error)[:200]})"
+        ) from None
     source = (_TEMPLATES / template).read_bytes()
     try:
         result = typst.compile(source, sys_inputs={"data": json.dumps(data, ensure_ascii=False)})

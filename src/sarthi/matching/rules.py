@@ -43,10 +43,12 @@ class RulesResult:
     blockers: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
     scam_risk: str = "low"
+    experience_gap: bool = False
 
 
 @dataclass
 class _Verdict:
+    experience_gap: bool = False
     blockers: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     location_points: int = 0
@@ -161,7 +163,7 @@ def _check_job_terms(job: JobPosting, profile: Profile, verdict: _Verdict) -> No
     level = seniority_of(job.title)
     if level == "manager" and any(_MANAGES.search(role) for role in prefs.roles):
         level = None  # the user wants manager roles: "manager" names the job, not a level above them
-    needed = min_years_in_title(job.title) or min_years_required(job.description)
+    needed = max(min_years_in_title(job.title) or 0, min_years_required(job.description) or 0) or None
     level_years = LEVEL_MIN_YEARS.get(level or "")
     # "II" or "Intermediate" is a company's own grade: Google's "Software Engineer II" asks for 1 year.
     # When the posting states its years, they decide; a senior, lead or higher title still decides alone.
@@ -174,9 +176,10 @@ def _check_job_terms(job: JobPosting, profile: Profile, verdict: _Verdict) -> No
         return
     if needed is not None:
         if needed > years + years_tolerance(years):
-            verdict.blockers.append(f"Asks for {needed}+ years of experience; you have {years:g}")
+            verdict.blockers.append(f"Asks for {needed:g}+ years of experience; you have {years:g}")
         elif needed > years:
-            verdict.notes.append(f"Asks for {needed}+ years; you have {years:g}")
+            verdict.experience_gap = True
+            verdict.notes.append(f"Asks for {needed:g}+ years; you have {years:g}")
         return
     duties = senior_duties(f"{job.title}\n{job.description}")
     if years < EARLY_CAREER_YEARS and len(duties) >= SENIOR_DUTIES_NEEDED:
@@ -279,4 +282,5 @@ def check_rules(job: JobPosting, profile: Profile) -> RulesResult:
         blockers=tuple(verdict.blockers),
         notes=tuple(verdict.notes),
         scam_risk=scam.risk,
+        experience_gap=verdict.experience_gap,
     )

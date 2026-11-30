@@ -145,7 +145,7 @@ class ApplyingFlow:
     def submit(self, job_id: str, code: str) -> None:
         """Send the approved form (from a Telegram tap or the dashboard)."""
         self.chats.set_state(PENDING + job_id, None)
-        self.queue.enqueue(names.SUBMIT, job_id, {"code": code}, priority=Priority.APPLY)
+        self.queue.enqueue(names.SUBMIT, job_id, {"code": code}, priority=Priority.SUBMIT)
 
     def mark_applied(self, job_id: str) -> None:
         """The user applied on the site themselves."""

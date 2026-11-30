@@ -173,10 +173,11 @@ class ApplicationStore:
         """True when ``site`` already showed a sign-in wall since ``since`` (its other jobs stay quiet)."""
         if not site:
             return False
+        domain = site.removeprefix("www.")
         row = self._conn.execute(
-            "SELECT 1 FROM application WHERE site = ? AND status = 'needs_human' AND updated_at >= ?"
+            "SELECT 1 FROM application WHERE site IN (?, ?) AND status = 'needs_human' AND updated_at >= ?"
             " AND (detail LIKE '%sign-in check%' OR detail LIKE '%signed out%') LIMIT 1",
-            (site, to_iso(since)),
+            (domain, f"www.{domain}", to_iso(since)),
         ).fetchone()
         return row is not None
 

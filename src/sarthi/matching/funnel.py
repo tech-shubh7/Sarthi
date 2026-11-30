@@ -67,7 +67,9 @@ async def evaluate(
         return MatchResult(0, Outcome(Decision.HIDE, "not_relevant", why), free.reasons, rules.notes, False)
     free_score = _clamp(free.score + rules.location_points)
     reasons = free.reasons
-    if ai is not None and ai.available and len(job.description.strip()) < MIN_POSTING_CHARS:
+    details = len(job.description.strip())
+    unread = not job.description_complete or details < MIN_DETAILS
+    if unread or (ai is not None and ai.available and details < MIN_POSTING_CHARS):
         # A title and a line (the page could not be read): the AI would only be scoring the title, which
         # gave 100 to empty postings and 44 or 70 to identical ones (audit, 2026-11-28). One honest place
         # instead: the bottom of the digest, said plainly, never an alert or an auto-apply. A title that is
@@ -106,14 +108,6 @@ async def evaluate(
         # The AI is set up but could not read the full posting now (limit reached, provider down): years
         # asked, level and must-have skills are unchecked, so the job waits for the digest, not the phone.
         outcome = Outcome(Decision.DIGEST, "unchecked")
-    elif (
-        outcome.decision is Decision.ALERT
-        and ai_verdict is None
-        and len(job.description.strip()) < MIN_DETAILS
-    ):
-        # Only a title to go on (the posting's text could not be read): nothing about years, level or skills
-        # was checked, so it is not sure enough to interrupt; the daily digest shows it.
-        outcome = Outcome(Decision.DIGEST, "no_details")
     return MatchResult(
         score,
         outcome,

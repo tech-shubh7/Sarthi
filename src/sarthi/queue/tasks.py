@@ -32,6 +32,7 @@ class Priority(IntEnum):
     SOURCE = 50
     ALERT = 100
     APPLY = 150
+    SUBMIT = 200
 
 
 class RetryableError(Exception):
@@ -53,10 +54,11 @@ class PermanentError(Exception):
 class DeferError(Exception):
     """Postpone without counting an attempt, e.g. while a site's rate limit resets."""
 
-    def __init__(self, seconds: float) -> None:
-        """Ask to run again after ``seconds``."""
+    def __init__(self, seconds: float, payload: dict[str, Any] | None = None) -> None:
+        """Ask to run again after ``seconds``; ``payload`` replaces the task's (None: kept)."""
         super().__init__(f"deferred {seconds:.0f}s")
         self.seconds = seconds
+        self.payload = payload
 
 
 def backoff_seconds(attempt: int, rng: random.Random | None = None) -> float:
@@ -118,9 +120,9 @@ class TaskQueue:
         """Fail the task now, without retrying."""
         self.store.fail(task.id, redact(error), retry_at=None)
 
-    def defer(self, task: TaskRecord, seconds: float) -> None:
-        """Run the task again after ``seconds`` without counting this attempt."""
-        self.store.defer(task.id, until=self._at(seconds))
+    def defer(self, task: TaskRecord, seconds: float, payload: dict[str, Any] | None = None) -> None:
+        """Run the task again after ``seconds`` without counting this attempt; ``payload`` None keeps it."""
+        self.store.defer(task.id, until=self._at(seconds), payload=payload)
 
     def active(self, type_: str) -> int:
         """How many tasks of ``type_`` are waiting or running."""

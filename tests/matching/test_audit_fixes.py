@@ -48,6 +48,27 @@ async def test_identical_unread_jobs_get_the_same_place() -> None:
     assert (a.score, a.decision) == (b.score, b.decision) == (UNREAD_SCORE, Decision.DIGEST)
 
 
+async def test_title_years_cannot_hide_the_stricter_body_requirement() -> None:
+    ai = SaysPerfect()
+    job = make_job(title="Backend Engineer (1-3y)", description="Requires 7.5 years of work experience.")
+    result = await evaluate(job, make_profile(years_experience=3), NOW, ai=ai)
+    assert (result.decision, ai.calls) == (Decision.HIDE, 0)
+    assert "7.5+ years" in (result.outcome.hidden_because or "")
+
+
+async def test_a_small_experience_gap_cannot_auto_apply_even_if_ai_says_perfect() -> None:
+    job = make_job(description="Minimum 3 years of professional experience. " + "Build Python APIs. " * 30)
+    result = await evaluate(job, make_profile(years_experience=2.5), NOW, ai=SaysPerfect())
+    assert (result.decision, result.outcome.rule) == (Decision.DIGEST, "experience_gap")
+
+
+async def test_even_a_long_excerpt_is_unread() -> None:
+    ai = SaysPerfect()
+    job = make_job(description="Build and maintain Python web APIs. " * 30, description_complete=False)
+    result = await evaluate(job, make_profile(), NOW, ai=ai)
+    assert (result.decision, result.outcome.rule, ai.calls) == (Decision.DIGEST, "unread", 0)
+
+
 async def test_a_job_kept_for_its_skills_not_its_title_is_never_near_perfect() -> None:
     job = make_job(
         title="MERN Stack Developer", description="Python, Go and AWS services, React screens. " * 8
@@ -75,23 +96,23 @@ def test_the_most_important_must_have_missing_is_never_an_alert() -> None:
 @pytest.mark.parametrize(
     ("text", "years"),
     [
-        ("Hiring an IT Developer with 23 years of experience in React.js, Node.js", 2),  # "2-3", dash lost
-        ("Full Stack Engineer (24 Years Experience)", 2),
-        ("Minimum 15 years of full time education. Minimum 7.5 years of experience in Python.", 7),
+        ("Hiring an IT Developer with 23 years of experience in React.js, Node.js", 23),
+        ("Full Stack Engineer (24 Years Experience)", 24),
+        ("Minimum 15 years of full time education. Minimum 7.5 years of experience in Python.", 7.5),
         ("Experience: 3-5 Years", 3),
         ("15+ years of experience leading platform teams", 15),  # a real senior ask stays
         ("12 years of experience in Java", 12),
     ],
 )
-def test_years_asked(text: str, years: int) -> None:
+def test_years_asked(text: str, years: float) -> None:
     assert min_years_required(text) == years
 
 
 @pytest.mark.parametrize(
     ("text", "restored"),
     [
-        ("Hiring with 23 years of experience", "Hiring with 2-3 years of experience"),
-        ("(24 Years Experience)", "(2-4 Years Experience)"),
+        ("Hiring with 37 years of experience", "Hiring with 3-7 years of experience"),
+        ("(24 Years Experience)", "(24 Years Experience)"),
         ("15+ years of experience", "15+ years of experience"),
         ("2-3 years", "2-3 years"),
         ("a 23.5 years history", "a 23.5 years history"),
@@ -101,8 +122,9 @@ def test_the_ai_reads_a_lost_range_as_a_range(text: str, restored: str) -> None:
     assert restore_ranges(text) == restored
 
 
-def test_a_title_with_a_lost_dash() -> None:
-    assert min_years_in_title("Full Stack Engineer (24 Years Experience)") == 2
+def test_a_title_preserves_intact_years_and_reads_bracketed_ranges() -> None:
+    assert min_years_in_title("Full Stack Engineer (24 Years Experience)") == 24
+    assert min_years_in_title("Backend Engineer (4-8y)") == 4
 
 
 @pytest.mark.parametrize(

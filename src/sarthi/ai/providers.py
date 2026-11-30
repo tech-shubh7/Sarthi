@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+import httpx
 from pydantic import SecretStr
 
 from sarthi.config import Settings
@@ -66,6 +67,27 @@ class Endpoint:
     def paid(self) -> bool:
         """True for providers that bill per token (the daily token budget applies to these only)."""
         return self.provider in PAID_PROVIDERS
+
+
+async def local_models_available(base_url: str, models: set[str]) -> bool:
+    """Check Ollama's model list without loading a model or sending candidate data."""
+    try:
+        async with httpx.AsyncClient(timeout=1.5) as client:
+            response = await client.get(base_url.rstrip("/") + "/models")
+            response.raise_for_status()
+            data = response.json()
+    except (httpx.HTTPError, ValueError):
+        return False
+    listed = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(listed, list):
+        return False
+    wanted = {model if ":" in model.rsplit("/", 1)[-1] else f"{model}:latest" for model in models}
+    return any(
+        isinstance(item, dict)
+        and isinstance(item.get("id"), str)
+        and (item["id"] in models or item["id"] in wanted)
+        for item in listed
+    )
 
 
 def resolve(names: list[str], settings: Settings) -> list[Endpoint]:

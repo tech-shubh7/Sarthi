@@ -113,9 +113,10 @@ def _counts(conn: sqlite3.Connection, sql: str, params: tuple[object, ...] = ())
 class DashboardQueries:
     """SQL for the dashboard. Every query only reads."""
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(self, conn: sqlite3.Connection, *, match_version: str | None = None) -> None:
         """Read through ``conn``."""
         self._conn = conn
+        self._match_version = match_version
 
     def overview(self, today_start: datetime) -> Overview:
         """Totals for the overview page; AI use since ``today_start``."""
@@ -149,13 +150,15 @@ class DashboardQueries:
         link = str(row[0]) if row and row[0] else ""
         return link if link.startswith("https://t.me/") else None  # only ever a Telegram link
 
-    @staticmethod
     def _match_filter(
-        decisions: tuple[str, ...], since: datetime, query: str, answer: str = "any", source: str = ""
+        self, decisions: tuple[str, ...], since: datetime, query: str, answer: str = "any", source: str = ""
     ) -> tuple[str, list[object]]:
         marks = ", ".join("?" * len(decisions))  # only "?" marks go into the SQL: the values are parameters
         where = f"m.decision IN ({marks}) AND j.first_seen_at >= ?"
         params: list[object] = [*decisions, to_iso(since)]
+        if self._match_version is not None:
+            where += " AND m.profile_version = ?"
+            params.append(self._match_version)
         if answer in ANSWER_SQL:
             where += " AND " + ANSWER_SQL[answer]
         if source:
@@ -232,8 +235,9 @@ class DashboardQueries:
         """The sources of the shown matches since ``since`` (for the Source filter), by name."""
         rows = self._conn.execute(
             "SELECT DISTINCT j.source FROM job_match m JOIN job j ON j.id = m.job_id"
-            " WHERE m.decision IN ('alert', 'digest') AND j.first_seen_at >= ? ORDER BY j.source",
-            (to_iso(since),),
+            " WHERE m.decision IN ('alert', 'digest') AND j.first_seen_at >= ?"
+            " AND (? IS NULL OR m.profile_version = ?) ORDER BY j.source",
+            (to_iso(since), self._match_version, self._match_version),
         )
         return [str(r[0]) for r in rows if r[0]]
 

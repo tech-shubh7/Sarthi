@@ -79,6 +79,8 @@ def to_posting(job: dict[str, Any]) -> JobPosting:
         "remote_countries": countries if remote is RemoteType.REMOTE else frozenset(),
         "seniority": _SENIORITY.get(str(enrichment.get("seniority") or ""), Seniority.UNKNOWN),
         "description": _years_line(enrichment) + web.plain_text(job.get("description")),
+        # Cut at ~1,000 characters, before the requirements: the job's own page is read before matching.
+        "description_complete": False,
         "posted_at": web.parse_time(job.get("posted_at") or job.get("created_at")),
     }
     return JobPosting.model_validate(data)

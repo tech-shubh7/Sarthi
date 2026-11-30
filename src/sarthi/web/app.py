@@ -212,6 +212,9 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.globals.update(asset=asset, version=__version__, notice_kind=notice_kind)
 
+    def current_match_version() -> str | None:
+        return actions.match_version() if actions is not None else None
+
     def page(  # noqa: PLR0913 (the page, where it sits in the sidebar, and its own values)
         request: Request,
         name: str,
@@ -226,7 +229,7 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
         now = clock()
         start = now.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
         overview = queries.overview(start)
-        inbox_counts = inbox.counts(now - timedelta(days=MATCH_DAYS))
+        inbox_counts = inbox.counts(now - timedelta(days=MATCH_DAYS), match_version=current_match_version())
         counts = application_board.counts()
         sections = sidebar(nav, sub, counts, inbox_counts)
         done = DONE.get(request.query_params.get("done", ""), "")
@@ -278,7 +281,7 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
     async def overview(request: Request) -> HTMLResponse:
         # A first start: what is still missing before any job can be matched (shown until both are done).
         start = (
-            {"profile": actions.profile() is not None, "ai": actions.ai_ready()}
+            {"profile": actions.profile() is not None, "ai": await actions.ai_ready()}
             if actions is not None
             else None
         )
@@ -299,14 +302,15 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
         answer = answer if answer in MATCH_ANSWERS else "todo"
         q = q.strip()[:80]
         since = clock() - timedelta(days=MATCH_DAYS)
-        sources = queries.match_sources(since)
+        current = DashboardQueries(conn, match_version=current_match_version())
+        sources = current.match_sources(since)
         source = source if source in sources else ""
         counts = {
-            key: queries.count_matches(kinds, since, q, answer, source) for key, kinds in DECISIONS.items()
+            key: current.count_matches(kinds, since, q, answer, source) for key, kinds in DECISIONS.items()
         }
         total = counts[show]
         number, pages = _page(page_no, total)
-        rows = queries.matches(
+        rows = current.matches(
             DECISIONS[show], since, PAGE_SIZE, offset=(number - 1) * PAGE_SIZE, query=q, sort=sort,
             answer=answer, source=source,
         )  # fmt: skip

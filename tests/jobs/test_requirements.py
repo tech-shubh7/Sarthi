@@ -7,6 +7,10 @@ from sarthi.jobs.requirements import min_years_required
     ("text", "years"),
     [
         ("5+ years of experience in Python", 5),
+        ("At least 18 months of professional experience", 1.5),
+        ("Preferred qualifications:\n- 8 years of Go experience", None),
+        ("Preferred skills:\n- 3 years of Go experience\nRequired skills:\n- 5 years of AWS experience", 5),
+        ("A 12-month contract and 18–24 months of experience", 1.5),
         # a range from zero welcomes freshers: no minimum (seen live: "0-2" was read as "2+")
         ("With 0-2 years of backend experience and knowledge of Node.js or Python", None),
         ("0-2 years of backend development experience.", None),
@@ -57,10 +61,14 @@ from sarthi.jobs.requirements import min_years_required
         ("* 4 to 6 years of total experience in ML engineering. 1 year of LangChain experience", 4),
         ("2-5 years overall experience. 2+ years full stack web development experience", 2),
         # A feed dropped the dash: "3-7" arrived as "37".
-        ("Experience: 37 Years (preferred)", 3),
-        ("Experience: 24 years", 2),
+        ("Experience: 37 Years", 3),
+        ("Experience: 37 Years (preferred)", None),
+        ("Experience: 24 years", 24),
+        ("Experience: 12 years", 12),
+        ("Minimum 3 years of work experience and 5 years of Python experience preferred", 3),
+        ("Total experience: 5,5 years; Kubernetes: 0-2 years", 5.5),
         ("Experience: 58 Years", 5),
-        ("Experience: 12 Years (or a strong portfolio of personal projects)", 1),
+        ("Experience: 12 Years (or a strong portfolio of personal projects)", None),
         ("Experience: 20 years", 20),  # not two rising digits: really twenty years
         ("Experience: 8 years", 8),
         # Lengths of time that are not experience asked for.
@@ -84,5 +92,5 @@ from sarthi.jobs.requirements import min_years_required
         ("\x00Experience:\x00 3 years", None),
     ],
 )
-def test_min_years_required(text: str, years: int | None) -> None:
+def test_min_years_required(text: str, years: float | None) -> None:
     assert min_years_required(text) == years

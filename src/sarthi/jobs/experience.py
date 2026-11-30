@@ -3,7 +3,7 @@
 LinkedIn Easy Apply and many company forms ask "How many years of work experience do you have with Python?",
 "How many years of engineering experience do you have?" or "Do you have at least 3 years of experience with
 React?". The honest answers are in the profile: the total years of work experience, and the skills on the
-resume. A skill the resume does not list is never claimed: that question still goes to the user.
+resume. A listed skill confirms familiarity, but does not establish how long the person used it.
 
 The subject of such a question ("python", "english") also guards the answer bank: an answer given for Python
 must never be reused for Java just because the two questions share every other word.
@@ -69,6 +69,8 @@ _AT_LEAST = re.compile(
     r"|\b(?P<m>\d+(?:\.\d+)?)\s*\+\s*(?:years?|yrs)"
     r"|\b(?P<k>\d+(?:\.\d+)?)\s*(?:years?|yrs)\b.*\b(?:or more|plus)\b"
 )
+_YES_NO_EXPERIENCE = re.compile(r"^(?:do|have|are|did) you\b")
+_PLAIN_THRESHOLD = re.compile(r"\b(\d+(?:\.\d+)?)\s*(?:years?|yrs)\b", re.IGNORECASE)
 _TRAILING = re.compile(
     r"\b(?:do you have|have you|you have|currently|professionally|overall|in total|total)\b.*$"
 )
@@ -98,9 +100,13 @@ def subject(label: str) -> str | None:
 def same_subject(a: str, b: str) -> bool:
     """False when two questions are about different skills or languages (never share their answers)."""
     sa, sb = subject(a), subject(b)
-    if sa is None and sb is None:
+    if sa != sb:
+        return False
+    if sa is None:
         return True
-    return sa == sb
+    return bool(_YES_NO_EXPERIENCE.match(norm(a))) == bool(_YES_NO_EXPERIENCE.match(norm(b))) and (
+        _minimum_question(a) == _minimum_question(b)
+    )
 
 
 def has_skill(topic: str, skills: Iterable[str]) -> bool:
@@ -141,12 +147,15 @@ def years_option(options: Iterable[str], years: float) -> str | None:
     return hits[0] if len(hits) == 1 else (min(hits, key=len) if hits else None)
 
 
-def _years_for(topic: str, years: float | None, skills: Iterable[str]) -> float | None:
-    if years is None:
-        return None
-    if topic == "" or has_skill(topic, skills):
-        return years
-    return None  # a skill the resume does not show: only the user can say
+def _minimum_question(label: str) -> tuple[float, bool] | None:
+    raw = re.sub(r"\s+", " ", label.lower())
+    match = _AT_LEAST.search(raw)
+    if match:
+        needed = float(match.group("n") or match.group("m") or match.group("k"))
+        return needed, bool(re.search(r"\b(more than|over)\b", norm(label)))
+    if _YES_NO_EXPERIENCE.match(norm(label)) and (plain := _PLAIN_THRESHOLD.search(raw)):
+        return float(plain.group(1)), False
+    return None
 
 
 def experience_answer(  # noqa: PLR0911  (one answer per question shape)
@@ -159,18 +168,21 @@ def experience_answer(  # noqa: PLR0911  (one answer per question shape)
         return None
     if re.search(r"\b(proficien|fluen|level)\w*\b", text) and "experience" not in text:
         return None  # a language level, not years
-    have = _years_for(topic, years, list(skills))
-    if have is None:
+    minimum = _minimum_question(label)
+    yes_no = bool(options) and all(re.fullmatch(r"\s*(yes|no)\b.*", option, re.I) for option in options)
+    yes_no = yes_no or (not options and bool(_YES_NO_EXPERIENCE.match(text)))
+    if topic:
+        # A listed skill only supports a simple yes/no question about having used it.
+        return (
+            True
+            if yes_no and minimum is None and not _PLAIN_THRESHOLD.search(label) and has_skill(topic, skills)
+            else None
+        )
+    if years is None:
         return None
-    if m := _AT_LEAST.search(re.sub(r"\s+", " ", label.lower())):  # the raw text: "3+" and "2.5" survive
-        needed = float(m.group("n") or m.group("m") or m.group("k"))
-        strictly = bool(re.search(r"\b(more than|over)\b", text))
-        return have > needed if strictly else have >= needed
-    if options and all(re.fullmatch(r"\s*(yes|no)\b.*", o, re.I) for o in options):
-        # "Do you have experience with Python?": yes when the resume lists it; in general, any years at all
-        return True if topic else have > 0
-    if options:
-        return years_option(options, have)
-    if re.search(r"^(do|have|are|did) you\b", text):
-        return True if topic else have > 0  # a yes/no question typed as free text
-    return str(math.floor(have))
+    if minimum is not None:
+        needed, strictly = minimum
+        return years > needed if strictly else years >= needed
+    if yes_no:
+        return years > 0
+    return years_option(options, years) if options else str(math.floor(years))

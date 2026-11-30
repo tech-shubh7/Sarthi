@@ -207,3 +207,37 @@ async def test_ai_is_only_used_near_the_alert_line() -> None:
     result = await evaluate(fair, make_profile(), NOW, ai=ai)
     assert ai.calls == 0
     assert result.score < Thresholds().ai_from  # too far from the alert line to spend an AI call on
+
+
+async def test_a_profile_edit_during_scoring_cannot_publish_the_old_result(
+    job_store: JobStore, conn: Any, queue: TaskQueue, clock: FakeClock
+) -> None:
+    active = make_profile()
+    job_id = job_store.save(make_job()).job_id
+
+    class EditingAi(FakeAi):
+        async def score(self, job: JobPosting, profile: Profile) -> AiScore | None:
+            nonlocal active
+            active = make_profile(roles=["Teacher"])
+            return AiScore(99, 1.0)
+
+    matcher = Matcher(
+        job_store, MatchStore(conn, clock=clock), queue, lambda: active, ai=EditingAi(None), clock=clock
+    )
+    with pytest.raises(DeferError):
+        await matcher.handle(TaskRecord(1, "match", job_id, {}, 1))
+    assert matcher.matches.get(job_id) is None
+    assert queue.claim([ALERT_TASK]) is None
+
+
+async def test_stored_feed_excerpt_only_becomes_read_after_full_text_is_fetched(
+    job_store: JobStore, matcher: Any
+) -> None:
+    posting = make_job(description="Build APIs in Python and Go. " * 30, description_complete=False)
+    job_id = job_store.save(posting, full_text=posting.description).job_id
+    match = matcher(make_profile())
+    await match.handle(TaskRecord(1, "match", job_id, {}, 1))
+    assert match.matches.get(job_id).rule == "unread"
+    job_store.set_full_text(job_id, posting.description + " Requires 7 years of work experience.")
+    await match.handle(TaskRecord(1, "match", job_id, {}, 1))
+    assert match.matches.get(job_id).decision == "hide"

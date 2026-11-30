@@ -67,7 +67,7 @@ async def test_a_stale_submit_never_voids_the_newest_fill_and_closed_fills_are_d
     assert flow.drop_closed(lambda job, code: code == "NEW456") == [other]
     assert list(flow.waiting()) == [job_id]
     assert await flow.on_button(1, f"submit:{job_id}:NEW456") == "⏳ Submitting…"
-    assert _priority(conn, names.SUBMIT, job_id) == Priority.APPLY
+    assert _priority(conn, names.SUBMIT, job_id) == Priority.SUBMIT
 
 
 async def test_a_second_apply_tap_restarts_a_dead_chain_only(

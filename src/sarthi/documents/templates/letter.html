@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{ name }} · Cover letter</title>
+<style>
+body { color: #192635; font: 10.5pt/1.55 Arial, sans-serif; margin: 0; }
+h1 { color: #1f3a5f; font-size: 18pt; line-height: 1.15; margin: 0; }
+.contact { color: #555; font-size: 9pt; overflow-wrap: anywhere; margin: 4pt 0; }
+header { border-bottom: .6pt solid #1f3a5f; padding-bottom: 4pt; }
+p { margin: 11pt 0; orphans: 2; widows: 2; }
+.signature { white-space: pre-line; }
+</style>
+</head>
+<body>
+<header><h1>{{ name }}</h1><p class="contact">{{ contact | join(" · ") }}</p></header>
+<p>{{ date }}</p>
+<p>{{ letter.greeting }}</p>
+{% for paragraph in letter.paragraphs %}<p>{{ paragraph }}</p>{% endfor %}
+<p class="signature">{{ letter.sign_off }}</p>
+</body>
+</html>

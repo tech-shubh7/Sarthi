@@ -1,3 +1,4 @@
+import asyncio
 import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
@@ -12,8 +13,10 @@ from sarthi.app import ALIVE_KEY, build, next_digest_at
 from sarthi.cli import app as cli
 from sarthi.clock import to_iso
 from sarthi.config import Settings, get_settings
-from sarthi.db.tasks import TaskStatus
+from sarthi.db.tasks import TaskRecord, TaskStatus
 from sarthi.profile.store import profile_path, save_profile
+from sarthi.queue import names
+from sarthi.queue.tasks import Priority
 from tests.conftest import FakeClock
 from tests.matching.conftest import make_job, make_profile
 
@@ -61,7 +64,8 @@ async def test_build_wires_the_worker_and_schedules_one_digest(tmp_path: Path, c
     )
     sarthi = build(settings, clock=clock)
     try:
-        assert set(sarthi.worker().handlers) | set(sarthi.user_worker().handlers) == {
+        workers = (sarthi.worker(), sarthi.user_worker(), sarthi.document_worker(), sarthi.browser_worker())
+        assert set().union(*(worker.handlers for worker in workers)) == {
             "source_check",
             "fill_text",
             "match",
@@ -84,6 +88,11 @@ async def test_build_wires_the_worker_and_schedules_one_digest(tmp_path: Path, c
             "followup_notice",
             "source_notice",
         }
+        assert sum(len(worker.handlers) for worker in workers) == len(sarthi.handlers())
+        assert set(workers[2].handlers) == {"documents"}
+        assert set(workers[3].handlers) == {"apply", "submit"}
+        assert workers[3].concurrency == 1
+        assert {"form_check", "documents_ready"} <= set(workers[1].handlers)
         assert sarthi.bot.setup is not None
         assert set(sarthi.worker().handlers) == {
             "source_check",
@@ -95,7 +104,8 @@ async def test_build_wires_the_worker_and_schedules_one_digest(tmp_path: Path, c
         }  # never blocks the user
         planned = set(sarthi.sources.planned)
         assert {
-            "boards:linkedin+indeed",
+            "boards:linkedin",
+            "boards:indeed",
             "catalog:ats-scrapers",  # on by default; Adzuna and Jooble only with keys
             "greenhouse:razorpay",
             "search:freehire",
@@ -111,15 +121,76 @@ async def test_build_wires_the_worker_and_schedules_one_digest(tmp_path: Path, c
         sarthi.bot.jobs.save(
             make_job(url="https://example.com/jobs/2", title="Data Engineer", description="")
         )
-        assert sarthi.rematch_after_upgrade() == 2  # matching logic changed: recent jobs matched again
+        # Freehire's ~1,000-character cut, saved as "complete" before 2026-11-30: its page is read first too.
+        sarthi.bot.jobs.save(
+            make_job(
+                url="https://example.com/jobs/3",
+                source="freehire",
+                title="Data Analyst",
+                company="Delta",
+                description="Build APIs. " * 80,
+            )
+        )
+        sarthi.bot.jobs.save(
+            make_job(url="https://example.com/jobs/4", title="Systems Analyst", description_complete=False),
+            full_text="Long feed excerpt. " * 100,
+        )
+        assert sarthi.rematch_after_upgrade() == 4  # matching logic changed: recent jobs matched again
         assert sarthi.rematch_after_upgrade() == 0  # once
         assert sarthi.queue.active("match") == 1
-        assert sarthi.queue.active("fill_text") == 1  # saved with a title only: its page is read first
+        assert sarthi.queue.active("fill_text") == 3  # titles and excerpts need their own page
     finally:
         await sarthi.bot.api.aclose()
         for client in sarthi.ai_clients:
             await client.aclose()
         sarthi.conn.close()
+
+
+async def test_ready_applications_progress_while_both_document_slots_are_busy(
+    tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sarthi = build(Settings(_env_file=None, data_dir=tmp_path), clock=clock)
+    documents_busy, release_documents, filled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    documents_started = 0
+    stages: list[str] = []
+
+    async def prepare(task: TaskRecord) -> None:
+        nonlocal documents_started
+        documents_started += 1
+        if documents_started == 2:
+            documents_busy.set()
+        await release_documents.wait()
+
+    async def submit(task: TaskRecord) -> None:
+        stages.append("submit")
+
+    async def fill(task: TaskRecord) -> None:
+        stages.append("fill")
+        filled.set()
+
+    async def handoff(task: TaskRecord) -> None:
+        sarthi.queue.enqueue(names.APPLY, task.key, priority=Priority.APPLY)
+
+    monkeypatch.setattr(sarthi, "prepare_documents", prepare)
+    monkeypatch.setattr(sarthi.applier, "handle_submit", submit)
+    monkeypatch.setattr(sarthi.applier, "handle_apply", fill)
+    monkeypatch.setattr(sarthi.bot, "handle_documents_ready", handoff)
+    sarthi.queue.enqueue(names.DOCUMENTS, "one", priority=Priority.ALERT)
+    sarthi.queue.enqueue(names.DOCUMENTS, "two", priority=Priority.ALERT)
+    document_worker = sarthi.document_worker()
+    workers = (document_worker, sarthi.user_worker(), sarthi.browser_worker())
+    tasks = [asyncio.create_task(document_worker.run())]
+    try:
+        await asyncio.wait_for(documents_busy.wait(), timeout=2)
+        sarthi.queue.enqueue(names.DOCUMENTS_READY, "three", priority=Priority.ALERT)  # existing queue row
+        sarthi.queue.enqueue(names.SUBMIT, "four", priority=Priority.SUBMIT)
+        tasks.extend(asyncio.create_task(worker.run()) for worker in workers[1:])
+        await asyncio.wait_for(filled.wait(), timeout=5)
+        assert stages == ["submit", "fill"]
+        assert not release_documents.is_set()
+    finally:
+        release_documents.set()
+        await sarthi._shutdown(workers, tasks)
 
 
 async def test_matching_on_a_local_model_when_the_user_turns_it_on(tmp_path: Path, clock: FakeClock) -> None:

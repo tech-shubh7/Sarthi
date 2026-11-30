@@ -171,7 +171,7 @@ class JobPosting(BaseModel):
 
     description: str = ""
     description_complete: bool = Field(
-        default=True, description="False when ``description`` is a snippet and the full text must be fetched."
+        default=True, description="False when the source supplied only an excerpt."
     )
 
     posted_at: AwareDatetime | None = None

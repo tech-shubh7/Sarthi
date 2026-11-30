@@ -130,6 +130,7 @@ class Applier:
         allow_board_automation: bool = True,
         resolve_link: Callable[[str], Awaitable[str | None]] = redirects.resolve,
         tailored_only: bool = False,
+        auto_hold_reason: Callable[[str, Profile], str | None] = lambda job_id, profile: None,
     ) -> None:
         """Fill forms with ``engine``; record outcomes in ``applications``; tell the chat via ``queue``.
 
@@ -139,6 +140,7 @@ class Applier:
         tailored to the job; one the AI left unchanged waits for the user's Submit.
         """
         self.tailored_only = tailored_only
+        self._auto_hold_reason = auto_hold_reason
         self.auto_on_boards = auto_on_boards
         self.allow_board_automation = allow_board_automation
         self.engine = engine
@@ -247,22 +249,25 @@ class Applier:
         )
 
     def skip_application_documents(self, job_id: str) -> bool:
-        """Avoid writing job-specific documents for a job already sent or a manual-only board."""
+        """Avoid writing documents when an existing outcome or site policy prevents filling."""
         job = self.jobs.get(job_id)
-        if job is None:
-            return False
+        if job is None or self._skipped(job_id):
+            return True
         url = str(job.apply_url or job.url)
         if self._already_attempted(
             self.applications.get(job_id), job_id, f"{job.title} at {job.company}", url
         ):
             return True
-        if not self.allow_board_automation and is_job_board(url):
-            self._hand_over(job_id, url, BOARD_MANUAL)
+        if manual := self._manual_reason(url):
+            self._hand_over(job_id, url, manual)
             return True
         if self.applications.firewall_blocked_since(site_of(url), self._clock() - DAY):
             # The site's firewall refused Sarthi's browser in the last day: no resume and letter are written
             # (paid AI) for a form that cannot be reached; the job goes straight to "apply yourself".
             self._hand_over(job_id, url, adapters.blocked_reason(url))
+            return True
+        if needs_login(url) and not self.engine.walks:
+            self._hand_over(job_id, url, f"{site_of(url)} needs your own logged-in account to apply.")
             return True
         return False
 
@@ -330,15 +335,20 @@ class Applier:
             # The user tapped Submit on an earlier fill of this form that closed before it was sent: their
             # approval carries over to this fill, which has no blanks, no failed field and no CAPTCHA.
             self.queue.enqueue(
-                names.SUBMIT, task.key, {"code": result.code, "approved": True}, priority=Priority.APPLY
+                names.SUBMIT, task.key, {"code": result.code, "approved": True}, priority=Priority.SUBMIT
             )
             return
         held = self._untailored(task.key) if (auto_refill or auto) else ""
         if not held and (auto_refill or (auto and (not board or self.auto_on_boards()))):
             # Every answer came from the profile, a saved answer or the posting (questions only the user can
             # answer stop above); a job board only when the user included them: sent without a tap.
-            submission = {"code": result.code, "auto": True, **({"auto_refill": True} if auto_refill else {})}
-            self.queue.enqueue(names.SUBMIT, task.key, submission, priority=Priority.APPLY)
+            submission = {
+                "code": result.code,
+                "auto": True,
+                "profile_version": profile.version,
+                **({"auto_refill": True} if auto_refill else {}),
+            }
+            self.queue.enqueue(names.SUBMIT, task.key, submission, priority=Priority.SUBMIT)
             return
         self.queue.enqueue(
             names.APPLY_PREVIEW,
@@ -497,6 +507,22 @@ class Applier:
         self._result(job_id, UNKNOWN, detail, url=url)
         return True
 
+    async def _hold_auto_fill(self, task: TaskRecord, url: str) -> bool:
+        if not task.payload.get("auto"):
+            return False
+        profile = self._load_profile()
+        documents = self.documents.get(task.key)
+        version = task.payload.get("profile_version") or (documents.profile_version if documents else None)
+        if profile is None or (version is not None and version != profile.version):
+            reason: str | None = "Your profile changed after the form was filled. Review it before applying."
+        else:
+            reason = self._auto_hold_reason(task.key, profile)
+        if reason is None:
+            return False
+        await self.engine.close_job(task.key)
+        self._hand_over(task.key, url, reason)
+        return True
+
     async def _submit(self, task: TaskRecord) -> None:
         job = self.jobs.get(task.key)
         if job is None:
@@ -504,8 +530,10 @@ class Applier:
         url = str(job.apply_url or job.url)
         filled = self.applications.get(task.key)
         site = filled.site if filled is not None and filled.site else site_of(url)  # the form's site, filled
-        if self._already_attempted(filled, task.key, f"{job.title} at {job.company}", url) or (
-            self._hold_interrupted_submit(task.key, site, url)
+        if (
+            self._already_attempted(filled, task.key, f"{job.title} at {job.company}", url)
+            or self._hold_interrupted_submit(task.key, site, url)
+            or await self._hold_auto_fill(task, url)
         ):
             return
         if is_job_board(f"https://{site}"):

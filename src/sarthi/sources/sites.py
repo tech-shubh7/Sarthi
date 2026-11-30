@@ -15,6 +15,7 @@ from jobspy.model import Site
 
 from sarthi.sources.aggregators import AdzunaSource, JoobleSource
 from sarthi.sources.ats import supported_systems
+from sarthi.sources.boards import LOCAL_BOARDS
 from sarthi.sources.catalog import CatalogSource
 from sarthi.sources.feeds import FEEDS
 from sarthi.sources.freehire import FreehireSource
@@ -48,8 +49,8 @@ def reader_of(site: str, names: Collection[str]) -> str | None:
     for name in boards:
         if site in name.removeprefix(BOARDS).split("+"):
             return name
-    if site in JOBSPY_SITES:  # a country's own board (Naukri for India) is searched with the others
-        return next((n for n in boards if n.removeprefix(BOARDS) not in AGGREGATORS), None)
+    if site in LOCAL_BOARDS:  # legacy grouped readers also searched country boards
+        return next((n for n in boards if "+" in n), None)
     if site in career_systems():
         if CatalogSource.name in names:
             return CatalogSource.name

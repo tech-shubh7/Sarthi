@@ -110,10 +110,9 @@ class Ingestor:
     def _store(self, source_name: str, posting: JobPosting) -> str | None:
         """Save one posting lean; the new job's id, or None when it was already known or unusable."""
         filled = complete(posting)
-        text, whole = snippet(filled.description)
-        # model_copy skips validation; safe here because both values are plain str/bool of the right type.
-        complete_text = whole and posting.description_complete  # a source's snippet stays a snippet
-        stored = filled.model_copy(update={"description": text, "description_complete": complete_text})
+        text, _ = snippet(filled.description)
+        # The displayed snippet and full stored text share the source's completeness flag.
+        stored = filled.model_copy(update={"description": text})
         try:
             result = self.jobs.save(stored, full_text=filled.description)
         except ValueError as error:  # one unusable posting must not drop the batch

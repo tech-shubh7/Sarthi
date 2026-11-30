@@ -18,8 +18,9 @@ from sarthi.db.matches import MatchStore
 from sarthi.db.tasks import TaskRecord
 from sarthi.documents import handler
 from sarthi.documents.handler import LAST_TRY, NO_AI, NO_RESUME, DocumentMaker
+from sarthi.documents.html_resume import resume_pdf_html
 from sarthi.documents.inplace import OwnDesign
-from sarthi.documents.render import resume_pdf
+from sarthi.documents.render import TypstUnavailableError, pdf_text, resume_pdf
 from sarthi.profile.master import MasterResume
 from sarthi.profile.models import Preferences, Profile
 from sarthi.queue import names
@@ -221,6 +222,40 @@ async def test_with_tailoring_off_the_resume_is_never_rewritten_only_the_letter_
     assert record is not None
     assert record.report["tailored_by_ai"] is False and record.report["letter_by_ai"] is True
     assert not any("tailor" in name for name in ai.asked)  # the AI is never asked to rewrite the resume
+
+
+async def test_documents_use_chromium_if_typst_cannot_load(
+    monkeypatch: pytest.MonkeyPatch,
+    job_store: JobStore,
+    documents: DocumentStore,
+    queue: TaskQueue,
+    tmp_path: Path,
+) -> None:
+    def blocked(*args: Any, **kwargs: Any) -> bytes:
+        raise TypstUnavailableError("blocked module")
+
+    monkeypatch.setattr(handler, "resume_pdf", blocked)
+    monkeypatch.setattr(handler, "letter_pdf", blocked)
+    monkeypatch.setattr(handler, "resume_pdf_html", resume_pdf_html)
+    job_id = saved(job_store)
+    make = DocumentMaker(
+        job_store,
+        documents,
+        queue,
+        profile,
+        ai=FakeAi(good_answers()),  # type: ignore[arg-type]
+        data_dir=tmp_path,
+        tailor_resume=False,
+    )
+    await make.handle(TaskRecord(1, names.DOCUMENTS, job_id, {}, 1))
+
+    record = documents.get(job_id)
+    assert record is not None
+    text, pages = pdf_text((tmp_path / record.letter_file).read_bytes())
+    assert pages == 1
+    assert "Asha Rao" in text and "Gamma AI" in text
+    resume, pages = pdf_text((tmp_path / record.resume_file).read_bytes())
+    assert pages in {1, 2} and "asha.rao@example.com" in resume
 
 
 async def test_a_change_that_adds_a_fact_goes_back_once_and_never_reaches_the_resume(
@@ -540,3 +575,53 @@ async def test_all_caps_names_are_shown_normally(
     answers = good_answers() | {"master_resume": master().model_copy(update={"name": "ASHA RAO"})}
     made = await maker(job_store, documents, queue, tmp_path, FakeAi(answers), profile()).master(profile())
     assert made.name == "Asha Rao"
+
+
+async def test_an_application_waits_a_day_for_a_busy_ai_before_an_untailored_resume(
+    job_store: JobStore, documents: DocumentStore, queue: TaskQueue, tmp_path: Path, clock: FakeClock
+) -> None:
+    """2026-11-30: with free AI quotas used up, auto-apply settled for an untailored resume after ~2 h and
+    then held the job for the user's Submit; free quotas reset daily, so an application now waits for them."""
+    from sarthi.documents.handler import AI_DOWN_RECHECK_S, AI_WAIT_KEY  # noqa: PLC0415
+    from sarthi.queue.tasks import DeferError  # noqa: PLC0415
+
+    job_id = saved(job_store)
+    busy = good_answers() | {"tailor_changes": None, "cover_letter": None}
+    make = DocumentMaker(
+        job_store, documents, queue, profile, ai=FakeAi(busy), data_dir=tmp_path,  # type: ignore[arg-type]
+        tailor_resume=True, clock=clock,
+    )  # fmt: skip
+    with pytest.raises(DeferError) as waiting:
+        await make.handle(TaskRecord(1, names.DOCUMENTS, job_id, {"apply": True}, LAST_TRY))
+    assert waiting.value.seconds == AI_DOWN_RECHECK_S
+    note = waiting.value.payload
+    assert note is not None and note["apply"] is True and note[AI_WAIT_KEY]
+    assert documents.get(job_id) is None  # nothing untailored made yet
+
+    clock.advance(10 * 3600)  # still busy later the same day: the first note is kept
+    with pytest.raises(DeferError) as again:
+        await make.handle(TaskRecord(1, names.DOCUMENTS, job_id, note, LAST_TRY))
+    assert again.value.payload == note
+
+    clock.advance(17 * 3600)  # a whole day without the AI: the untailored resume, for the user's check
+    await make.handle(TaskRecord(1, names.DOCUMENTS, job_id, note, LAST_TRY))
+    record = documents.get(job_id)
+    assert record is not None and record.report["tailored_by_ai"] is False
+
+    # Not an application ("Tailored resume" on its own): no waiting, as before.
+    other = job_store.save(
+        make_job(url="https://jobs.example/other", description="Python and FastAPI.")
+    ).job_id
+    await make.handle(TaskRecord(2, names.DOCUMENTS, other, {}, LAST_TRY))
+    assert documents.get(other) is not None
+
+
+def test_a_deferred_task_keeps_its_note(queue: TaskQueue) -> None:
+    queue.enqueue(names.DOCUMENTS, "j1", {"apply": True})
+    task = queue.claim()
+    assert task is not None
+    queue.defer(task, 0, {"apply": True, "note": "x"})
+    again = queue.claim()
+    assert again is not None and again.payload == {"apply": True, "note": "x"}
+    queue.defer(again, 0)  # no new payload: kept
+    assert (queue.claim() or again).payload == {"apply": True, "note": "x"}

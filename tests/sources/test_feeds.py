@@ -563,9 +563,9 @@ def test_freehire_window_is_clamped() -> None:
 
 @pytest.mark.parametrize(
     ("years", "needed"),
-    [(3, 3), (2.5, 2), (0, None), (None, None), ("3", None), (True, None), (99, None)],
+    [(3, 3), (2.5, 2.5), (0, None), (None, None), ("3", None), (True, None), (99, None)],
 )
-def test_freehire_reads_its_own_years_asked(years: Any, needed: int | None) -> None:
+def test_freehire_reads_its_own_years_asked(years: Any, needed: float | None) -> None:
     # Freehire cuts the posting at ~1,000 characters, before "3+ years": its enrichment carries the years
     # instead, and Sarthi's years rule must see them (2026-11-29).
 
@@ -574,3 +574,9 @@ def test_freehire_reads_its_own_years_asked(years: Any, needed: int | None) -> N
     posting = to_posting(job)
     assert min_years_required(posting.description) == needed
     assert "Build APIs in Python." in posting.description
+
+
+def test_freehire_snippets_are_read_from_their_page() -> None:
+    """2026-11-30: Freehire sends ~1,000 characters, cut before the requirements; it was taken as complete."""
+    posting = to_posting(freehire_job(1, description="<p>" + "About us. " * 100 + "</p>"))
+    assert posting.description_complete is False

@@ -126,9 +126,16 @@ def to_posting(row: Mapping[str, Any]) -> JobPosting:
 class JobBoardSource:
     """Searches job boards for the user's roles in the user's countries."""
 
-    def __init__(self, boards: tuple[str, ...] = DEFAULT_BOARDS, scraper: Scraper = scrape_jobs) -> None:
+    def __init__(
+        self,
+        boards: tuple[str, ...] = DEFAULT_BOARDS,
+        scraper: Scraper = scrape_jobs,
+        *,
+        add_country_boards: bool = True,
+    ) -> None:
         """Search ``boards`` (JobSpy site names). ``scraper`` is injectable for tests."""
         self.boards = boards
+        self._add_country_boards = add_country_boards
         self._scrape = scraper
 
     @property
@@ -137,7 +144,9 @@ class JobBoardSource:
         return "boards:" + "+".join(self.boards)
 
     def _boards_for(self, country: str | None) -> tuple[str, ...]:
-        boards = [*self.boards, *COUNTRY_BOARDS.get(country or "", ())]
+        boards = list(self.boards)
+        if self._add_country_boards:
+            boards.extend(COUNTRY_BOARDS.get(country or "", ()))
         if country is not None and jobspy_country(country) is None:
             boards = [b for b in boards if b not in NEEDS_COUNTRY]
         # A local board elsewhere searches its own country (Naukri is India-wide): not this user's jobs.

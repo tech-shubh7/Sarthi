@@ -535,7 +535,7 @@ async def test_auto_apply_sends_a_clean_fill_without_a_tap(
     assert queue.claim([names.APPLY_PREVIEW]) is None
     submit = queue.claim([names.SUBMIT])
     assert submit is not None
-    assert submit.payload == {"code": "ABC234", "auto": True}
+    assert submit.payload == {"code": "ABC234", "auto": True, "profile_version": PROFILE.version}
     assert not chats.is_auto(job_id)  # one try only
     await worker.handle_submit(submit)
     result = payload(queue, names.APPLY_RESULT)
@@ -784,7 +784,12 @@ async def test_automatic_refill_is_allowed_once(
         assert queue.active(names.SUBMIT) == 0
         assert queue.active(names.APPLY_PREVIEW) == 1
     else:
-        assert payload(queue, names.SUBMIT) == {"code": FILLED.code, "auto": True, "auto_refill": True}
+        assert payload(queue, names.SUBMIT) == {
+            "code": FILLED.code,
+            "auto": True,
+            "auto_refill": True,
+            "profile_version": PROFILE.version,
+        }
 
 
 async def test_a_board_auto_submit_that_expires_refills_and_sends_itself(
@@ -872,3 +877,18 @@ async def test_interrupted_press_is_held_after_restart(
     assert record is not None and record.unconfirmed and record.submitted_at is None
     assert not applications.press_unresolved(job_id)
     assert payload(queue, names.APPLY_RESULT)["outcome"] == "unknown"
+
+
+async def test_auto_submit_holds_a_form_filled_for_an_older_profile(
+    conn: sqlite3.Connection, job_store: JobStore, queue: TaskQueue, tmp_path: Path, clock: FakeClock
+) -> None:
+    engine = FakeEngine(FILLED)
+    job_id = job_at(job_store, LEVER)
+    store = ApplicationStore(conn, clock=clock)
+    store.record(job_id, ApplicationStatus.FILLED, site="jobs.lever.co")
+    await applier(conn, job_store, queue, tmp_path, engine, clock).handle_submit(
+        TaskRecord(1, names.SUBMIT, job_id, {"auto": True, "code": "ABC234", "profile_version": "older"}, 1)
+    )
+    record = store.get(job_id)
+    assert record is not None and record.status is ApplicationStatus.NEEDS_HUMAN
+    assert "profile changed" in record.detail and engine.closed == [job_id]

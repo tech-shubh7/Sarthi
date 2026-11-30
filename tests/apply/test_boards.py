@@ -70,9 +70,15 @@ async def test_easy_apply_stops_for_questions_only_the_user_can_answer(page: Any
 async def test_easy_apply_new_dialog_waits_for_the_step_and_finds_the_footer_button(
     page: Any, resume: str
 ) -> None:
-    # 2026-11-28: a loading spinner and a footer outside "dialog-content" stopped two applications;
-    # the profile now answers LinkedIn's "years with Python" from the resume's skills.
-    me = Applicant(phone="+91 98765 43210", years_experience=1.5, skills=("Python", "FastAPI"))
+    # This dialog places its footer outside dialog-content and waits for a loading spinner.
+    # The specific experience figure comes from the user's saved answer.
+    label = "How many years of work experience do you have with Python (Programming Language)?"
+    me = Applicant(
+        phone="+91 98765 43210",
+        years_experience=1.5,
+        skills=("Python", "FastAPI"),
+        saved_answers={label: "1"},
+    )
     await linkedin.open_easy_apply(page, url("linkedin_new_dialog.html"))
     result = await linkedin.walk(page, FormContext(me, resume_file=resume), resume)
     assert result.ready, (result.note, result.blanks, result.failed)

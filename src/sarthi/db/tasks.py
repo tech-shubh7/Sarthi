@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from sarthi.clock import Clock, to_iso, utcnow
+from sarthi.clock import Clock, from_iso, to_iso, utcnow
 from sarthi.db.connection import transaction
 
 MAX_ERROR_CHARS = 2000
@@ -32,6 +32,7 @@ class TaskRecord:
     key: str
     payload: dict[str, Any]
     attempts: int  # including the current attempt
+    ready_wait_s: float = 0.0
 
 
 class TaskStore:
@@ -96,7 +97,7 @@ class TaskStore:
             "UPDATE task SET status = 'running', attempts = attempts + 1, started_at = :now "  # noqa: S608
             "WHERE id = (SELECT id FROM task WHERE status = 'pending' AND run_after <= :now"
             f"{type_filter} ORDER BY priority DESC, run_after, id LIMIT 1) "
-            "RETURNING id, type, key, payload, attempts"
+            "RETURNING id, type, key, payload, attempts, run_after"
         )
         with transaction(self._conn) as c:
             row = c.execute(sql, params).fetchone()
@@ -108,6 +109,7 @@ class TaskStore:
             key=row["key"],
             payload=json.loads(row["payload"]),
             attempts=row["attempts"],
+            ready_wait_s=(from_iso(params["now"]) - from_iso(row["run_after"])).total_seconds(),
         )
 
     def complete(self, task_id: int) -> None:
@@ -140,14 +142,24 @@ class TaskStore:
                 {"id": task_id, "error": error[:MAX_ERROR_CHARS], "retry_at": retry_at, "now": self._now()},
             )
 
-    def defer(self, task_id: int, until: str) -> None:
-        """Put a running task back without counting the attempt (e.g. a rate-limit wait)."""
+    def defer(self, task_id: int, until: str, payload: dict[str, Any] | None = None) -> None:
+        """Put a running task back without counting the attempt (e.g. a rate-limit wait).
+
+        ``payload`` replaces the task's own (a note such as when it started waiting); None keeps it.
+        """
         with transaction(self._conn) as c:
             c.execute(
-                "UPDATE task SET status = 'pending', run_after = :until,"
-                " attempts = max(attempts - 1, 0), rerun = 0, started_at = NULL "
+                "UPDATE task SET status = 'pending', run_after = CASE WHEN rerun THEN :now ELSE :until END,"
+                " attempts = CASE WHEN rerun THEN 0 ELSE max(attempts - 1, 0) END,"
+                " rerun = 0, started_at = NULL,"
+                " payload = CASE WHEN rerun THEN payload ELSE coalesce(:payload, payload) END "
                 "WHERE id = :id AND status = 'running'",
-                {"id": task_id, "until": until},
+                {
+                    "id": task_id,
+                    "until": until,
+                    "now": self._now(),
+                    "payload": None if payload is None else json.dumps(payload),
+                },
             )
 
     def reclaim_stuck(self, started_before: str | None, max_attempts: int) -> int:

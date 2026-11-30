@@ -51,8 +51,9 @@ def test_plan_sources_skips_bad_entries() -> None:
     planned = plan_sources(
         ["linkedin"], ["greenhouse/razorpay", "Lever/acme", "nonsense", "/x"], HOUR, HOUR / 2
     )
-    assert [p.source.name for p in planned] == ["boards:linkedin", "greenhouse:razorpay", "lever:acme"]
-    assert [p.kind for p in planned] == ["boards", "company", "company"]
+    assert [(p.source.name, p.kind) for p in planned[:1]] == [("boards:linkedin", "boards")]
+    assert "boards:naukri" in {p.source.name for p in planned if p.kind == "boards"}
+    assert [p.source.name for p in planned if p.kind == "company"] == ["greenhouse:razorpay", "lever:acme"]
     assert plan_sources([], [], HOUR, HOUR) == []
 
 
@@ -134,6 +135,18 @@ async def test_tick_queues_due_sources_and_waits_for_a_profile(
     with_profile = make_scheduler([(boards, "boards"), (company, "company")], make_profile())
     assert with_profile.tick() == 2
     assert pending(task_store) == 2
+
+
+async def test_board_backoff_is_independent(make_scheduler: Any, clock: FakeClock, queue: TaskQueue) -> None:
+    linkedin = FakeSource("boards:linkedin", RetryableError("HTTP 429"))
+    indeed = FakeSource("boards:indeed", [])
+    scheduler = make_scheduler([(linkedin, "boards"), (indeed, "boards")], make_profile())
+    for source in (linkedin, indeed):
+        await scheduler.handle(TaskRecord(1, "source_check", source.name, {}, 1))
+    clock.advance(5400)
+    assert scheduler.tick() == 1
+    task = queue.claim(["source_check"])
+    assert task and task.key == indeed.name
 
 
 async def test_a_due_source_is_read_before_an_older_backlog(

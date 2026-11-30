@@ -1,11 +1,12 @@
 import logging
 
+import httpx
 import pytest
 from pydantic import SecretStr
 
 from sarthi.ai.privacy import scrub
 from sarthi.ai.prompts import Prompt, fence
-from sarthi.ai.providers import resolve
+from sarthi.ai.providers import local_models_available, resolve
 from sarthi.config import Settings
 from sarthi.db.ai_store import AiStore
 from tests.conftest import FakeClock
@@ -88,3 +89,29 @@ def test_usage_totals_exclude_free_providers(conn: object, clock: FakeClock) -> 
 def test_prompt_repeats_its_json_shape_after_the_data() -> None:
     text = Prompt("t", "1", "Do the task.", shape='{"a": ""}').render(job_posting="J")
     assert text.endswith('</job_posting>\n\nReply with only this JSON, filled in as asked above: {"a": ""}')
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "ready"),
+    [
+        (200, {"data": [{"id": "qwen:latest"}]}, True),
+        (200, {"data": [{"id": "qwen:3b"}]}, False),
+        (200, {"data": [{"id": ["qwen"]}, None]}, False),
+        (200, {"message": "Wrong service"}, False),
+        (503, {"data": [{"id": "qwen:latest"}]}, False),
+        (None, {}, False),
+    ],
+)
+async def test_ollama_readiness_requires_a_configured_model(
+    monkeypatch: pytest.MonkeyPatch, status: int | None, body: dict[str, object], ready: bool
+) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/models"
+        assert not request.content
+        if status is None:
+            raise httpx.ConnectError("offline", request=request)
+        return httpx.Response(status, json=body)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr("sarthi.ai.providers.httpx.AsyncClient", lambda **_: client)
+    assert await local_models_available("http://localhost:11434/v1/", {"qwen", "gemma:4b"}) is ready

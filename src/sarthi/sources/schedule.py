@@ -27,7 +27,7 @@ from sarthi.queue import names
 from sarthi.queue.tasks import PermanentError, Priority, RetryableError, TaskQueue
 from sarthi.sources.ats import CompanyBoardSource
 from sarthi.sources.base import SearchQuery, Source
-from sarthi.sources.boards import JobBoardSource
+from sarthi.sources.boards import LOCAL_BOARDS, JobBoardSource
 from sarthi.sources.feeds import FEEDS, FeedSource
 from sarthi.sources.freehire import FreehireSource
 from sarthi.sources.hackernews import HackerNewsSource
@@ -69,7 +69,13 @@ def plan_sources(  # noqa: PLR0913  (one argument per source group)
     """
     planned: list[Planned] = []
     if job_boards:
-        planned.append(Planned(JobBoardSource(tuple(job_boards)), "boards", boards_every))
+        boards = dict.fromkeys(
+            [*(board.strip().lower() for board in job_boards if board.strip()), *LOCAL_BOARDS]
+        )
+        planned.extend(
+            Planned(JobBoardSource((board,), add_country_boards=False), "boards", boards_every)
+            for board in boards
+        )
     if freehire:
         planned.append(Planned(FreehireSource(), "boards", boards_every))
     planned += [Planned(search, "boards", boards_every) for search in searches]

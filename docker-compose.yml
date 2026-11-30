@@ -12,6 +12,7 @@
 #   docker compose --profile ollama up -d
 #   docker compose exec ollama ollama pull qwen2.5:1.5b
 #   and list "ollama/qwen2.5:1.5b" in SARTHI_LLM_QUALITY_MODELS in .env
+#   If there is enough memory, use qwen2.5:3b in both places for a stronger local fallback.
 services:
   sarthi:
     # The prebuilt image (.github/workflows/docker-image.yml) unless SARTHI_IMAGE names another. With both

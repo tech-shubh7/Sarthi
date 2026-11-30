@@ -18,7 +18,7 @@ from pydantic import SecretStr
 
 from sarthi.ai.browser import next_step
 from sarthi.ai.client import AiClient
-from sarthi.ai.providers import resolve
+from sarthi.ai.providers import local_models_available, resolve
 from sarthi.ai.scoring import LlmMatchScorer
 from sarthi.answers.handler import FormChecker
 from sarthi.apply.agent import ApplicationBrowser
@@ -58,6 +58,7 @@ from sarthi.matching.decide import Thresholds
 from sarthi.matching.handler import LOGIC_VERSION, Matcher, match_version
 from sarthi.matching.learning import RECENT as LEARN_FROM
 from sarthi.matching.learning import learned_thresholds
+from sarthi.matching.rules import check_rules
 from sarthi.profile.master import load_master, master_path
 from sarthi.profile.models import Profile
 from sarthi.profile.original import keep_original
@@ -87,6 +88,8 @@ log = logging.getLogger(__name__)
 
 WORKER_CONCURRENCY = 3
 USER_CONCURRENCY = 2
+DOCUMENT_CONCURRENCY = 2
+BROWSER_TASKS = frozenset({names.APPLY, names.SUBMIT})
 BROWSER_PROFILE = "browser-profile"  # the user's site logins (LinkedIn, Naukri), kept on their computer
 _SAYING: set[asyncio.Task[Any]] = set()  # messages sent beside a browser window (kept until they finish)
 BACKGROUND_TASKS = frozenset(
@@ -98,6 +101,10 @@ AUTO_CATCHUP_AFTER = timedelta(hours=6)
 CATCHUP_POLL_S = 2.0
 REMATCH_AFTER_UPGRADE = timedelta(days=7)
 SNIPPET_CHARS = 300  # a saved description this short is a title and a line: its page is read first
+# A snippet source's text shorter than this was never filled from its page (Freehire sends ~1,000 characters,
+# and jobs it sent before 2026-11-30 were saved as complete).
+CUT_SOURCES = frozenset({"freehire"})
+CUT_TEXT_CHARS = 1_500
 TICK_SECONDS = 60
 PAIR_CHECK_S = 3.0
 PAIR_RETRY_S = 30.0
@@ -130,6 +137,11 @@ class WebActions:
         """Act on ``app``'s stores, queue and bot."""
         self._app = app
         self._path = profile_path(app.settings.data_dir)
+
+    def match_version(self) -> str | None:
+        """The matcher and profile revision the current dashboard shows."""
+        profile = self.profile()
+        return match_version(profile) if profile is not None else None
 
     def profile(self) -> Profile | None:
         """The saved profile."""
@@ -309,11 +321,18 @@ class WebActions:
             return False
         return self._app.start_login(self._app.bot.chat(), site)
 
-    def ai_ready(self) -> bool:
-        """Whether matching has a model: a cloud fast model with its key, or a local one when allowed."""
+    async def ai_ready(self) -> bool:
+        """Whether matching has a configured cloud model or an available local model."""
         settings = self._app.settings
         endpoints = resolve(settings.llm_fast_models, settings)
-        return any(settings.llm_local_matching or not endpoint.free for endpoint in endpoints)
+        if any(
+            not endpoint.free and (settings.llm_allow_paid or not endpoint.paid) for endpoint in endpoints
+        ):
+            return True
+        if not settings.llm_local_matching:
+            return False
+        local = [endpoint for endpoint in endpoints if endpoint.free]
+        return bool(local) and await local_models_available(local[0].base_url, {item.model for item in local})
 
     def screen_link(self) -> str | None:
         """The open screen's link (in Docker), while a login or a form is open there."""
@@ -447,9 +466,27 @@ class App:
         return Worker(self.queue, handlers, concurrency=WORKER_CONCURRENCY, name="background")
 
     def user_worker(self) -> Worker:
-        """What the user asked for or waits on (alerts, documents, applying): never behind matching."""
-        handlers = {t: h for t, h in self.handlers().items() if t not in BACKGROUND_TASKS}
+        """Deliver notifications and check forms independently of document and browser work."""
+        handlers = {
+            t: h
+            for t, h in self.handlers().items()
+            if t not in BACKGROUND_TASKS | BROWSER_TASKS and t != names.DOCUMENTS
+        }
         return Worker(self.queue, handlers, concurrency=USER_CONCURRENCY, name="user")
+
+    def document_worker(self) -> Worker:
+        """Prepare documents independently of browser and notification work."""
+        return Worker(
+            self.queue,
+            {names.DOCUMENTS: self.prepare_documents},
+            concurrency=DOCUMENT_CONCURRENCY,
+            name="documents",
+        )
+
+    def browser_worker(self) -> Worker:
+        """Fill and submit one application at a time using the shared browser profile."""
+        handlers = {t: h for t, h in self.handlers().items() if t in BROWSER_TASKS}
+        return Worker(self.queue, handlers, concurrency=1, name="browser")
 
     async def _tick_sources(self, worker: Worker) -> None:
         while True:
@@ -494,10 +531,16 @@ class App:
         if not self.settings.fill_text:
             return names.MATCH
         job = self.bot.jobs.get(job_id)
-        text = self.bot.jobs.full_text(job_id) or (job.description if job else "")
-        if job is None or len(text) >= SNIPPET_CHARS:  # (old saves mark even a title-only job "complete")
+        if job is None:
             return names.MATCH
-        return names.FILL_TEXT
+        if not job.description_complete:
+            return names.FILL_TEXT
+        text = self.bot.jobs.full_text(job_id) or job.description
+        if len(text) > len(job.description) and job.source not in CUT_SOURCES:
+            return names.MATCH
+        # Older source rows can say a title or a known feed excerpt is complete.
+        minimum = CUT_TEXT_CHARS if job.source in CUT_SOURCES else SNIPPET_CHARS
+        return names.MATCH if len(text) >= minimum else names.FILL_TEXT
 
     async def run(self) -> None:
         """Run the bot, the source scheduler and the worker until cancelled."""
@@ -511,7 +554,7 @@ class App:
             await self.catch_up_after_absence()
         except (RetryableError, PermanentError) as error:
             log.warning("could not start the catch-up after a break: %s", error)
-        worker, user = self.worker(), self.user_worker()
+        workers = (self.worker(), self.user_worker(), self.document_worker(), self.browser_worker())
         self.bot.site_login = self.site_login
         self.bot.finish_by_hand = self.finish_by_hand
         warm = asyncio.create_task(browser_executable())  # found now, so a login click does not wait for it
@@ -519,9 +562,8 @@ class App:
         warm.add_done_callback(_SAYING.discard)
         tasks = [
             asyncio.create_task(self._telegram()),
-            asyncio.create_task(worker.run()),
-            asyncio.create_task(user.run()),
-            asyncio.create_task(self._tick_sources(worker)),
+            *(asyncio.create_task(worker.run()) for worker in workers),
+            asyncio.create_task(self._tick_sources(workers[0])),
         ]
         dashboard = self._dashboard()
         if dashboard is not None:
@@ -531,7 +573,7 @@ class App:
         finally:
             if dashboard is not None:
                 dashboard.should_exit = True
-            await self._shutdown((worker, user), tasks)
+            await self._shutdown(workers, tasks)
 
     def drop_closed_forms(self) -> list[str]:
         """Forget the Submit of every filled form whose page closed (Telegram and the dashboard alike).
@@ -841,8 +883,8 @@ class App:
         self.rematch_after_upgrade()
         if not self.bot.catchup.start(hours):
             log.info("a catch-up is already running; waiting for it")
-        worker, user = self.worker(), self.user_worker()
-        tasks = [asyncio.create_task(worker.run()), asyncio.create_task(user.run())]
+        workers = (self.worker(), self.user_worker(), self.document_worker(), self.browser_worker())
+        tasks = [asyncio.create_task(worker.run()) for worker in workers]
         deadline = self.clock() + timeout
         try:
             while self.clock() < deadline:
@@ -851,7 +893,7 @@ class App:
                     return True
             return False
         finally:
-            await self._shutdown((worker, user), tasks)
+            await self._shutdown(workers, tasks)
 
     async def _shutdown(self, workers: tuple[Worker, ...], tasks: list[asyncio.Task[None]]) -> None:
         self.bot.stop()
@@ -1072,6 +1114,20 @@ def build(settings: Settings, clock: Clock = utcnow) -> App:
         data_dir=settings.data_dir,
         chats=chats,
     )
+
+    def auto_hold_reason(job_id: str, current: Profile) -> str | None:
+        job = jobs.get(job_id)
+        if job is None:
+            return "The listing is unavailable. Review it before applying."
+        if text := jobs.full_text(job_id):
+            job = job.model_copy(update={"description": text})
+        rules = check_rules(job, current)
+        if rules.blockers:
+            return f"Held for review after checking the current profile: {rules.blockers[0]}."
+        if rules.experience_gap:
+            return "The posting asks for more experience than your profile lists. Review it before applying."
+        return None
+
     applier = Applier(
         ApplyEngine(
             settings.data_dir / "screenshots",
@@ -1092,6 +1148,7 @@ def build(settings: Settings, clock: Clock = utcnow) -> App:
         auto_on_boards=bot.auto.boards,
         allow_board_automation=settings.apply_allow_board_automation,
         tailored_only=settings.tailor_resume,
+        auto_hold_reason=auto_hold_reason,
     )
 
     def mailbox() -> Mailbox | None:  # read before every check: a dashboard change counts at once

@@ -120,7 +120,9 @@ class JobStore:
     def ids_active_since(self, since: datetime) -> list[str]:
         """Ids of jobs seen (first time or again) at or after ``since``, most recently seen first."""
         rows = self._conn.execute(
-            "SELECT id FROM job WHERE last_seen_at >= ? ORDER BY last_seen_at DESC", (to_iso(since),)
+            "SELECT j.id FROM job j LEFT JOIN job_match m ON m.job_id = j.id WHERE j.last_seen_at >= ?"
+            " ORDER BY (m.decision IS 'alert') DESC, j.last_seen_at DESC, j.id",
+            (to_iso(since),),
         )
         return [str(row["id"]) for row in rows]
 
@@ -152,6 +154,11 @@ class JobStore:
         if not cut:
             return
         with transaction(self._conn) as c:
+            c.execute(
+                "UPDATE job SET posting = json_set(posting, '$.description_complete', json('true'))"
+                " WHERE id = ?",
+                (job_id,),
+            )
             c.execute(
                 "INSERT INTO job_text (job_id, text_zlib) VALUES (?, ?) "
                 "ON CONFLICT (job_id) DO UPDATE SET text_zlib = excluded.text_zlib",

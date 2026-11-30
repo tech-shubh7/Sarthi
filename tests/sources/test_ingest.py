@@ -74,7 +74,7 @@ async def test_stored_jobs_are_completed_and_lean(ingestor: Ingestor, job_store:
     stored = job_store.get(task.key)
     assert stored is not None
     assert stored.country_codes == {"IN"}  # filled from "Bengaluru, India"
-    assert not stored.description_complete
+    assert stored.description_complete  # shortening the displayed copy does not change the source
     assert len(stored.description) <= 701
 
 

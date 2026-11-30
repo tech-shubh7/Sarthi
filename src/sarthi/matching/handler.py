@@ -32,7 +32,7 @@ CHAT_FIRST_WAIT_S = 20  # the user's own messages use the (local) AI first
 #    The score is the AI's must-have rubric; a job the AI could not read waits for it.
 # 8: audit fixes: unread postings are never scored from the title, senior duties, a "II" grade gives way to
 #    the years stated, lost dashes in year ranges, a missing top must-have caps the score.
-LOGIC_VERSION = "8-audit"
+LOGIC_VERSION = "10-experience-evidence"
 
 
 def match_version(profile: Profile) -> str:
@@ -82,10 +82,13 @@ class Matcher:
             raise PermanentError(f"job {task.key} no longer exists")
         if full_text := self.jobs.full_text(task.key):
             # model_copy skips validation; safe here because the value is a plain str.
-            job = job.model_copy(update={"description": full_text, "description_complete": True})
+            job = job.model_copy(update={"description": full_text})
 
         thresholds = self._learned() if self._learned is not None else self.thresholds
         result = await evaluate(job, profile, self._clock(), thresholds, self.ai)
+        current = self._load_profile()
+        if current is None or current.version != profile.version:
+            raise DeferError(WAIT_FOR_PROFILE_S if current is None else 0)
         if result.ai_missing and task.attempts < AI_TRIES:
             # The AI is busy or its daily limit is spent: wait for it rather than show a keyword-only score.
             raise RetryableError("the AI could not read the job yet", retry_after=AI_WAIT_S * task.attempts)

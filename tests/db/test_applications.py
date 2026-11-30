@@ -1,11 +1,13 @@
 """Which handed-over applications a new site login can retry."""
 
 import sqlite3
+from datetime import timedelta
 
 import pytest
 
 from sarthi.db.applications import ApplicationStatus, ApplicationStore
 from sarthi.db.jobs import JobStore
+from tests.conftest import FakeClock
 from tests.matching.conftest import make_job
 
 
@@ -31,6 +33,18 @@ def test_jobs_waiting_for_a_login_are_found_by_site(conn: sqlite3.Connection, jo
     assert set(store.waiting_for_login("indeed.com")) == {ids["a"], ids["b"], ids["f"]}
     assert store.waiting_for_login("linkedin.com") == [ids["d"]]
     assert store.waiting_for_login("in_eed.com") == []  # LIKE wildcards are literal
+
+
+def test_login_cooldown_is_shared_by_www_aliases(
+    conn: sqlite3.Connection, job_store: JobStore, clock: FakeClock
+) -> None:
+    store = ApplicationStore(conn, clock=clock)
+    job = job_store.save(make_job()).job_id
+    store.record(job, ApplicationStatus.NEEDS_HUMAN, site="www.indeed.com", detail="Signed out")
+    assert store.login_wall_since("indeed.com", clock() - timedelta(hours=3))
+    assert not store.login_wall_since("linkedin.com", clock() - timedelta(hours=3))
+    clock.advance(timedelta(hours=4).total_seconds())
+    assert not store.login_wall_since("indeed.com", clock() - timedelta(hours=3))
 
 
 @pytest.mark.parametrize("sent", [ApplicationStatus.SUBMITTED, ApplicationStatus.APPLIED_BY_USER])

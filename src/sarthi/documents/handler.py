@@ -14,14 +14,14 @@ import re
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
 from sarthi.ai.client import AiClient, BudgetExhaustedError
 from sarthi.ai.documents import ResumeChange, read_master, tailor_changes, unsupported_claims
 from sarthi.ai.documents import cover_letter as ai_cover_letter
-from sarthi.clock import Clock, utcnow
+from sarthi.clock import Clock, from_iso, to_iso, utcnow
 from sarthi.db.documents import DocumentRecord, DocumentStore
 from sarthi.db.jobs import JobStore
 from sarthi.db.tasks import TaskRecord
@@ -37,12 +37,14 @@ from sarthi.documents.build import (
     without_claims,
 )
 from sarthi.documents.diffs import Applied, Changed, apply_changes, term_hints
+from sarthi.documents.html_letter import letter_pdf_html
 from sarthi.documents.html_pdf import HtmlPdfError
 from sarthi.documents.html_resume import page_like, resume_pdf_html
 from sarthi.documents.inplace import OwnDesign, contacts_kept, own_design
 from sarthi.documents.keywords import keyword_report
 from sarthi.documents.render import (
     RenderError,
+    TypstUnavailableError,
     ats_problems,
     letter_pdf,
     paper_for,
@@ -71,6 +73,17 @@ WAIT_FOR_PROFILE_S = 3600
 AI_BUSY_WAIT_S = 90.0  # free AI tiers limit tokens per minute: better documents after a short wait
 BUSY_BACKOFF = 4
 LAST_TRY = MAX_ATTEMPTS  # on the queue's last attempt, the plain fallbacks are accepted
+# An application's tailored resume waits this long for a busy AI (free tiers reset once a day), checking
+# every AI_DOWN_RECHECK_S; only then is the untailored one made, held by auto-apply for the user's Submit.
+AI_DOWN_WAIT = timedelta(hours=26)
+AI_DOWN_RECHECK_S = 2 * 3600.0
+AI_WAIT_KEY = "ai_waiting_since"
+
+
+class _AiStillBusyError(Exception):
+    """The last try of an application's documents found the AI still busy: wait for it, don't settle."""
+
+
 DOCUMENTS_DIR = "documents"
 NO_RESUME = "Tailored documents need your resume: send /setup and upload it."
 NO_AI = "Tailored documents need an AI model: set SARTHI_LLM_QUALITY_MODELS (see .env.example)."
@@ -84,6 +97,7 @@ class Tries:
     """
 
     attempt: int
+    hold: bool = False  # an application's documents: on the last try, wait for the AI instead of settling
 
     @property
     def last(self) -> bool:
@@ -166,7 +180,7 @@ class DocumentMaker:
         self.data_dir = data_dir
         self._clock = clock
 
-    async def master(self, profile: Profile, *, last: bool = False) -> MasterResume:
+    async def master(self, profile: Profile, *, last: bool = False, hold: bool = False) -> MasterResume:
         """The master resume for the current upload, read by the AI once and then kept.
 
         When the AI cannot read it on the ``last`` try, the master read from an earlier upload is used as it
@@ -191,6 +205,8 @@ class DocumentMaker:
         draft = await read_master(self.ai, text)
         if draft is None and not last:
             raise RetryableError("the AI could not read the resume into sections right now")
+        if draft is None and hold:
+            raise _AiStillBusyError
         if draft is None and saved is not None:
             log.warning("the AI could not read the new resume: using the one read from the earlier upload")
             return saved
@@ -214,10 +230,16 @@ class DocumentMaker:
         if task.payload.get("apply") and self._made_already(task.key, profile):
             self._ready(task, {"error": None, "reused": True})  # sent before: not made or sent again
             return
+        since = str(task.payload.get(AI_WAIT_KEY) or "")
+        hold = self.tailor_resume and bool(task.payload.get("apply")) and not self._waited_enough(since)
         try:
-            report = await self.make(task.key, profile, tries=Tries(task.attempts))
+            report = await self.make(task.key, profile, tries=Tries(task.attempts, hold=hold))
         except BudgetExhaustedError as error:
             raise DeferError(error.retry_after) from error
+        except _AiStillBusyError as error:
+            log.info("%s: the AI is still busy; the tailored resume waits for it", task.key)
+            started = since or to_iso(self._clock())
+            raise DeferError(AI_DOWN_RECHECK_S, {**task.payload, AI_WAIT_KEY: started}) from error
         except PermanentError as error:
             self._ready(task, {"error": str(error)})
             return
@@ -234,13 +256,29 @@ class DocumentMaker:
 
     def _ready(self, task: TaskRecord, result: dict[str, Any]) -> None:
         self.queue.enqueue(
-            names.DOCUMENTS_READY, task.key, {**task.payload, **result}, priority=Priority.ALERT
+            names.DOCUMENTS_READY,
+            task.key,
+            {**task.payload, **result},
+            priority=Priority.APPLY if task.payload.get("apply") else Priority.ALERT,
         )
 
+    def _waited_enough(self, since: str) -> bool:
+        if not since:
+            return False
+        try:
+            return self._clock() - from_iso(since) >= AI_DOWN_WAIT
+        except ValueError:
+            return True  # a damaged note: settle rather than wait forever
+
     def _busy(self, answer: object, tries: Tries) -> None:
-        """No AI answer although a model is set up: wait and try again, unless this is the last try."""
+        """No AI answer although a model is set up: wait and try again, unless this is the last try.
+
+        An application's last try (``tries.hold``) keeps waiting, in longer steps, for up to a day.
+        """
         if answer is None and self.ai.available and not tries.last:
             raise RetryableError("the AI is busy (rate limit); trying again later", retry_after=tries.wait)
+        if answer is None and self.ai.available and tries.hold:
+            raise _AiStillBusyError
 
     async def make(self, job_id: str, profile: Profile, *, tries: Tries | None = None) -> dict[str, Any]:
         """Write the files and store the record. Returns the report.
@@ -253,7 +291,7 @@ class DocumentMaker:
         if job is None:
             raise PermanentError("That job is no longer stored.")
         job_text = f"{job.title}\n{job.company}\n\n{self.jobs.full_text(job_id) or job.description}"
-        master = await self.master(profile, last=tries.last)
+        master = await self.master(profile, last=tries.last, hold=tries.hold)
         skills = profile.skills
 
         paper = paper_for(profile.preferences.home_country)
@@ -292,8 +330,12 @@ class DocumentMaker:
                 resume_bytes = await self._page_resume(profile, built.resume, paper)
             else:
                 design = self._own_design(profile, master, built.resume, folder / f"{stem}_Resume")
-                resume_bytes = design.pdf if design.pdf is not None else resume_pdf(built.resume, paper)
-            letter_bytes = letter_pdf(built.resume, letter, paper, today=self._today())
+                resume_bytes = (
+                    design.pdf
+                    if design.pdf is not None
+                    else await self._base_resume(profile, built.resume, paper)
+                )
+            letter_bytes = await self._render_letter(built.resume, letter, paper)
         except (RenderError, HtmlPdfError) as error:
             raise PermanentError(f"The PDF could not be made: {error}") from error
         dropped = contacts_kept(resume_bytes, master.contact)
@@ -376,6 +418,19 @@ class DocumentMaker:
         retried = [c for c in again.changes if c.action == "replace" and _path(c) not in taken]
         second = apply([*kept, *retried])
         return Tailoring(second.resume, second.changed, second.rejected, answered=True)
+
+    async def _base_resume(self, profile: Profile, resume: MasterResume, paper: str) -> bytes:
+        try:
+            return resume_pdf(resume, paper)
+        except TypstUnavailableError:
+            return await self._page_resume(profile, resume, paper)
+
+    async def _render_letter(self, resume: MasterResume, letter: Letter, paper: str) -> bytes:
+        today = self._today()
+        try:
+            return letter_pdf(resume, letter, paper, today=today)
+        except TypstUnavailableError:
+            return await letter_pdf_html(resume, letter, paper, today)
 
     async def _page_resume(self, profile: Profile, resume: MasterResume, paper: str) -> bytes:
         """``resume`` printed in the one-column page layout.

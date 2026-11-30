@@ -56,6 +56,6 @@ def decide(
         return Outcome(Decision.DIGEST, "possible_scam")
     if ai_confidence is not None and ai_confidence < thresholds.min_ai_confidence:
         return Outcome(Decision.DIGEST, "unsure")
-    if score >= thresholds.alert_at:
+    if score >= thresholds.alert_at and not rules.experience_gap:
         return Outcome(Decision.ALERT, "strong")
-    return Outcome(Decision.DIGEST, "fair")
+    return Outcome(Decision.DIGEST, "experience_gap" if rules.experience_gap else "fair")

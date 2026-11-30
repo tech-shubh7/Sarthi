@@ -45,20 +45,20 @@ def test_answers_for_different_skills_are_never_shared() -> None:
 @pytest.mark.parametrize(
     ("label", "options", "expected"),
     [
-        ("How many years of work experience do you have with Python (Programming Language)?", (), "2"),
+        ("How many years of work experience do you have with Python (Programming Language)?", (), None),
         ("How many years of Engineering experience do you currently have?", (), "2"),
         ("How many years of work experience do you have with Java?", (), None),  # not on the resume
-        ("How many years of Node.js experience do you have?", (), "2"),
-        ("Do you have at least 3 years of experience with Python?", ("Yes", "No"), False),
-        ("Do you have at least 2 years of experience with Python?", ("Yes", "No"), True),
-        ("Do you have 1+ years of experience in PostgreSQL?", ("Yes", "No"), True),
+        ("How many years of Node.js experience do you have?", (), None),
+        ("Do you have at least 3 years of experience with Python?", ("Yes", "No"), None),
+        ("Do you have at least 2 years of experience with Python?", ("Yes", "No"), None),
+        ("Do you have 1+ years of experience in PostgreSQL?", ("Yes", "No"), None),
         ("Do you have at least 1 year of experience with Kubernetes?", ("Yes", "No"), None),
         ("Years of experience", ("0-1", "1-3", "3-5", "5+"), "1-3"),
         ("Years of experience", ("Less than 1 year", "1-2 years", "3+ years"), "1-2 years"),
         ("What is your level of proficiency in English?", ("None", "Professional"), None),
         ("Do you have experience with Python?", ("Yes", "No"), True),
         ("Do you have experience with Rust?", ("Yes", "No"), None),
-        ("Do you have more than 2.5 years of experience with Python?", ("Yes", "No"), False),
+        ("Do you have more than 2.5 years of experience with Python?", ("Yes", "No"), None),
         ("How many years of experience do you have with voice AI?", (), None),
     ],
 )
@@ -71,9 +71,7 @@ def test_unknown_years_are_never_guessed() -> None:
 
 
 def test_a_fresher_says_zero() -> None:
-    assert (
-        experience_answer("How many years of work experience do you have with Python?", (), 0, SKILLS) == "0"
-    )
+    assert experience_answer("How many years of work experience do you have?", (), 0, SKILLS) == "0"
     assert years_option(("0-1", "1-3"), 0) == "0-1"
     assert years_option(("Fresher", "1-3 years"), 0) == "Fresher"
 
@@ -96,12 +94,19 @@ def test_has_skill(topic: str, skills: tuple[str, ...], expected: bool) -> None:
     assert has_skill(topic, skills) is expected
 
 
-def test_suggest_answers_linkedin_screening_from_the_profile() -> None:
+def test_suggest_requires_user_input_for_linkedin_skill_duration() -> None:
     ctx = FormContext(Applicant(years_experience=1.0, skills=SKILLS))
     field = FormField(
         "s-2", "How many years of work experience do you have with Python (Programming Language)?"
     )
-    hit = suggest(field, ctx)
-    assert hit is not None and (hit.value, hit.source) == ("1", "profile")
+    assert suggest(field, ctx) is None
     unknown = FormField("s-3", "How many years of work experience do you have with Go?", required=True)
     assert suggest(unknown, ctx) is None  # goes to the user
+
+
+def test_saved_yes_cannot_answer_a_different_experience_threshold() -> None:
+    low = "Do you have at least 1 year of experience with Python?"
+    high = "Do you have at least 5 years of experience with Python?"
+    assert not same_subject(low, high)
+    assert lookup({low: "Yes"}, high) is None
+    assert same_subject(low, "Do you have at least 1 year of work experience with Python?")

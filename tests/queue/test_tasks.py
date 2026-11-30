@@ -120,6 +120,17 @@ def test_defer_does_not_count_an_attempt(queue: TaskQueue, clock: FakeClock) -> 
     assert again.attempts == 1
 
 
+def test_deferring_does_not_replace_a_new_request(queue: TaskQueue) -> None:
+    queue.enqueue("documents", "j1", {"apply": False})
+    task = queue.claim()
+    assert task
+    queue.enqueue("documents", "j1", {"apply": True})
+    queue.defer(task, 3600, {"apply": False, "wait_since": "old"})
+    fresh = queue.claim()
+    assert fresh and fresh.attempts == 1
+    assert fresh.payload == {"apply": True}
+
+
 def test_reclaim_stuck_after_crash(queue: TaskQueue, clock: FakeClock) -> None:
     queue.enqueue("fetch", "j1")
     assert queue.claim() is not None  # then the process "crashes"

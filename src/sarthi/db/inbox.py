@@ -73,14 +73,15 @@ class InboxQueries:
         """Read through ``conn``."""
         self._conn = conn
 
-    def counts(self, since: datetime) -> InboxCounts:
+    def counts(self, since: datetime, *, match_version: str | None = None) -> InboxCounts:
         """What waits; strong matches among jobs first seen since ``since``."""
         c = self._conn
         strong = c.execute(
             "SELECT count(*) FROM job_match m JOIN job j ON j.id = m.job_id"
             " LEFT JOIN job_user u ON u.job_id = j.id WHERE m.decision = 'alert' AND j.first_seen_at >= ?"
-            " AND (u.status IS NULL OR u.status IN ('alerted', 'digested'))",
-            (to_iso(since),),
+            " AND (u.status IS NULL OR u.status IN ('alerted', 'digested'))"
+            " AND (? IS NULL OR m.profile_version = ?)",
+            (to_iso(since), match_version, match_version),
         ).fetchone()[0]
         questions = c.execute("SELECT count(DISTINCT job_id) FROM pending_question").fetchone()[0]
         forms = c.execute(

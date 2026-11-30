@@ -58,6 +58,10 @@ class MailSettings:
 class DashboardActions(Protocol):
     """The changes the dashboard can make (each mirrors a Telegram command or button)."""
 
+    def match_version(self) -> str | None:
+        """The current version that a dashboard match must have."""
+        ...
+
     def profile(self) -> Profile | None:
         """The saved profile, or None before the first setup."""
         ...
@@ -151,8 +155,8 @@ class DashboardActions(Protocol):
         """While a login or a form to finish is open on a screen in the browser (Docker): its link."""
         ...
 
-    def ai_ready(self) -> bool:
-        """Whether an AI model for matching has its key (none: no job can be matched yet)."""
+    async def ai_ready(self) -> bool:
+        """Whether matching has a configured cloud model or an available local model."""
         ...
 
     # ---- mail (reply tracking) ----
