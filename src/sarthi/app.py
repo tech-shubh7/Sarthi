@@ -54,6 +54,7 @@ from sarthi.db.replies import ReplyStore
 from sarthi.db.source_state import SourceStateStore
 from sarthi.db.tasks import TaskRecord, TaskStore
 from sarthi.documents.handler import DocumentMaker
+from sarthi.jobs.models import JobPosting
 from sarthi.matching.decide import Thresholds
 from sarthi.matching.handler import LOGIC_VERSION, Matcher, match_version
 from sarthi.matching.learning import RECENT as LEARN_FROM
@@ -1094,7 +1095,17 @@ def build(settings: Settings, clock: Clock = utcnow) -> App:
     )
     ingestor = Ingestor(jobs, queue, states, fill_text=settings.fill_text)
     sources = SourceScheduler(planned, ingestor, states, queue, profile, clock=clock)
-    filler = TextFiller(jobs, queue, Fetcher(render_js=settings.fill_render_js))
+
+    def should_fetch(job: JobPosting) -> bool:
+        current = profile()
+        if current is None:
+            return True
+        # A complete posting can resolve an ambiguous grade, so preflight only checks listing facts.
+        return check_rules(
+            job.model_copy(update={"description": ""}), current, match_experience=False
+        ).eligible
+
+    filler = TextFiller(jobs, queue, Fetcher(render_js=settings.fill_render_js), should_fetch=should_fetch)
     documents = DocumentMaker(
         jobs,
         DocumentStore(conn, clock=clock),

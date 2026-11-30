@@ -168,3 +168,13 @@ def test_a_title_still_names_the_kind() -> None:
         detect_terms("Contract Python Developer", "Employment type: Full-time")["employment_type"]
         == "contract"
     )
+
+
+def test_listing_preflight_does_not_dismiss_a_grade_the_full_posting_can_explain() -> None:
+    candidate = make_profile(years_experience=1)
+    listing = make_job(title="Backend Engineer II", description="")
+    assert not check_rules(listing, candidate).eligible
+    assert check_rules(listing, candidate, match_experience=False).eligible
+    assert check_rules(
+        listing.model_copy(update={"description": "1 year of work experience"}), candidate
+    ).eligible

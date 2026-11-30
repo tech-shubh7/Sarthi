@@ -9,9 +9,11 @@ gone) leaves it with what it had, and a site that keeps failing is given up on a
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 from sarthi.db.jobs import JobStore
 from sarthi.db.tasks import TaskRecord
+from sarthi.jobs.models import JobPosting
 from sarthi.queue import names
 from sarthi.queue.tasks import MAX_ATTEMPTS, Priority, RetryableError, TaskQueue
 from sarthi.sources.fulltext import Fetcher
@@ -22,16 +24,28 @@ log = logging.getLogger(__name__)
 class TextFiller:
     """Handles ``fill_text`` tasks."""
 
-    def __init__(self, jobs: JobStore, queue: TaskQueue, fetcher: Fetcher) -> None:
+    def __init__(
+        self,
+        jobs: JobStore,
+        queue: TaskQueue,
+        fetcher: Fetcher,
+        *,
+        should_fetch: Callable[[JobPosting], bool] = lambda job: True,
+    ) -> None:
         """Read jobs from ``jobs``, pages with ``fetcher``; queue matching on ``queue``."""
         self.jobs = jobs
         self.queue = queue
         self.fetcher = fetcher
+        self._should_fetch = should_fetch
 
     async def handle(self, task: TaskRecord) -> None:
         """Fill the job named by ``task.key``, then queue its match."""
         job = self.jobs.get(task.key)
         if job is None:
+            return
+        if not self._should_fetch(job):
+            # The saved data already proves the job cannot fit. Keep the rejection reason via matching.
+            self.queue.enqueue(names.MATCH, task.key)
             return
         try:
             page = await self.fetcher.fetch(str(job.url))

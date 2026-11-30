@@ -152,13 +152,13 @@ def _check_stack(job: JobPosting, profile: Profile, verdict: _Verdict) -> None:
         verdict.blockers.append(f"Built around {', '.join(sorted(missing))}, which is not in your skills")
 
 
-def _check_job_terms(job: JobPosting, profile: Profile, verdict: _Verdict) -> None:
+def _check_job_terms(job: JobPosting, profile: Profile, verdict: _Verdict, *, match_experience: bool) -> None:
     prefs = profile.preferences
     kind = _employment_type(job)
     if kind is not EmploymentType.UNKNOWN and kind not in prefs.employment_types:
         verdict.blockers.append(f"{kind.value.replace('_', '-').capitalize()} role")
     years = prefs.years_experience
-    if years is None:
+    if not match_experience or years is None:
         return
     level = seniority_of(job.title)
     if level == "manager" and any(_MANAGES.search(role) for role in prefs.roles):
@@ -257,7 +257,7 @@ def _check_languages(job: JobPosting, profile: Profile, verdict: _Verdict) -> No
             )
 
 
-def check_rules(job: JobPosting, profile: Profile) -> RulesResult:
+def check_rules(job: JobPosting, profile: Profile, *, match_experience: bool = True) -> RulesResult:
     """Apply every hard rule to ``job``."""
     verdict = _Verdict()
     _check_exclusions(job, profile, verdict)
@@ -267,7 +267,7 @@ def check_rules(job: JobPosting, profile: Profile) -> RulesResult:
         _check_remote(job, profile, verdict)
     else:
         _check_on_site(job, profile, verdict)
-    _check_job_terms(job, profile, verdict)
+    _check_job_terms(job, profile, verdict, match_experience=match_experience)
     _check_pay(job, profile, verdict)
     _check_stack(job, profile, verdict)
     _check_family(job, profile, verdict)

@@ -294,3 +294,15 @@ def test_set_full_text_replaces_and_keeps_the_limit(job_store: JobStore, conn: s
     other = job_store.save(make_job(url="https://boards.greenhouse.io/x/jobs/9", description="")).job_id
     job_store.set_full_text(other, "first text for a job saved without any")
     assert job_store.full_text(other) == "first text for a job saved without any"
+
+
+async def test_impossible_jobs_are_matched_for_a_reason_without_fetching(
+    job_store: JobStore, queue: TaskQueue
+) -> None:
+    job = job_store.save(make_job(description="Excerpt", description_complete=False)).job_id
+    fetcher = FakeFetcher(AssertionError("an impossible job should not be fetched"))
+    filler = TextFiller(job_store, queue, fetcher, should_fetch=lambda posting: False)  # type: ignore[arg-type]
+    await filler.handle(TaskRecord(1, names.FILL_TEXT, job, {}, 1))
+    match = queue.claim([names.MATCH])
+    assert match is not None and match.key == job
+    assert job_store.full_text(job) == "Excerpt"
