@@ -4,7 +4,7 @@
 {% block page %}
 {% if rows or sites %}
 <section class="stats" aria-label="Sources at a glance">
-  <div class="card stat teal"><span class="stat-label">Source readers working</span><b class="stat-n">{{ rows|selectattr('failures', 'eq', 0)|list|length }}</b><span class="stat-sub">of {{ rows|length }} read</span></div>
+  <div class="card stat teal"><span class="stat-label">Source readers working</span><b class="stat-n">{{ rows|selectattr('last_checked_at')|selectattr('failures', 'eq', 0)|list|length }}</b><span class="stat-sub">of {{ rows|length }} tracked</span></div>
   <div class="card stat saffron"><span class="stat-label">Struggling or failing</span><b class="stat-n">{{ rows|selectattr('failures', 'gt', 0)|list|length }}</b><span class="stat-sub">{{ rows|selectattr('failures', 'ge', 3)|list|length }} failing</span></div>
   <div class="card stat indigo"><span class="stat-label">Sites with jobs</span><b class="stat-n">{{ sites|length }}</b><span class="stat-sub">{{ '{:,}'.format(site_jobs) }} jobs in all</span></div>
   <div class="card stat"><span class="stat-label">Company pages with results</span><b class="stat-n">{{ '{:,}'.format(total) }}</b><span class="stat-sub">on {{ systems|length }} hiring system{{ '' if systems|length == 1 else 's' }}</span></div>
@@ -14,7 +14,7 @@
 {% if supported_systems %}
 <section class="card card-pad section" aria-labelledby="coverage-title">
   <h2 class="card-title" id="coverage-title">{{ icon('sources') }}Catalog coverage</h2>
-  <p>The ATS-Scrapers snapshot searches about 192,000 company career pages by role, location and posting date when enabled. This installation supports {{ supported_systems|length }} hiring systems.</p>
+  <p>The ATS-Scrapers snapshot searches about 192,000 company career pages by role, location and posting date when enabled. The snapshot also includes job boards such as Wellfound. This installation has direct readers for {{ supported_systems|length }} company hiring systems.</p>
   <details><summary>Supported hiring systems</summary>
     <ul class="chips">{% for name in supported_systems %}<li class="chip">{{ name }}</li>{% endfor %}</ul>
   </details>

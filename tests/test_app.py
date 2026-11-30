@@ -64,7 +64,14 @@ async def test_build_wires_the_worker_and_schedules_one_digest(tmp_path: Path, c
     )
     sarthi = build(settings, clock=clock)
     try:
-        workers = (sarthi.worker(), sarthi.user_worker(), sarthi.document_worker(), sarthi.browser_worker())
+        workers = (
+            sarthi.worker(),
+            sarthi.user_worker(),
+            sarthi.document_worker(),
+            sarthi.browser_worker(),
+            sarthi.fetch_worker(),
+            sarthi.match_worker(),
+        )
         assert set().union(*(worker.handlers for worker in workers)) == {
             "source_check",
             "fill_text",
@@ -95,10 +102,10 @@ async def test_build_wires_the_worker_and_schedules_one_digest(tmp_path: Path, c
         assert workers[3].concurrency == 1
         assert {"form_check", "documents_ready"} <= set(workers[1].handlers)
         assert sarthi.bot.setup is not None
+        assert set(workers[4].handlers) == {"fill_text"}
+        assert set(workers[5].handlers) == {"match"}
         assert set(sarthi.worker().handlers) == {
             "source_check",
-            "fill_text",
-            "match",
             "catchup",
             "mail_check",
             "quiet_check",
@@ -425,6 +432,46 @@ async def test_the_dashboards_actions_do_what_the_telegram_buttons_do(
         with pytest.raises(ValueError, match="almost no text"):
             web.resume_text(b"  ")
     finally:
+        await sarthi.bot.api.aclose()
+        for client in sarthi.ai_clients:
+            await client.aclose()
+        sarthi.conn.close()
+
+
+async def test_matching_advances_while_listing_fetch_slots_are_busy(
+    tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sarthi = build(Settings(_env_file=None, data_dir=tmp_path), clock=clock)
+    fetching = asyncio.Event()
+    release_fetches = asyncio.Event()
+    matched = asyncio.Event()
+
+    async def fetch(task: TaskRecord) -> None:
+        fetching.set()
+        await release_fetches.wait()
+
+    async def match(task: TaskRecord) -> None:
+        matched.set()
+
+    monkeypatch.setattr(sarthi.filler, "handle", fetch)
+    monkeypatch.setattr(sarthi.matcher, "handle", match)
+    fetch_worker, matcher = sarthi.fetch_worker(), sarthi.match_worker()
+    for i in range(fetch_worker.concurrency + 1):
+        sarthi.queue.enqueue(names.FILL_TEXT, f"backfill-{i}", priority=Priority.FRESH_JOB)
+    workers = [asyncio.create_task(worker.run()) for worker in (fetch_worker, matcher)]
+    try:
+        await asyncio.wait_for(fetching.wait(), timeout=2)
+        assert sarthi.queue.active(names.FILL_TEXT) == fetch_worker.concurrency + 1
+        sarthi.queue.enqueue(names.MATCH, "ready-to-score")
+        matcher.wake()
+        await asyncio.wait_for(matched.wait(), timeout=2)
+        assert not release_fetches.is_set()
+    finally:
+        fetch_worker.stop()
+        matcher.stop()
+        release_fetches.set()
+        await asyncio.gather(*workers)
+        await sarthi.filler.aclose()
         await sarthi.bot.api.aclose()
         for client in sarthi.ai_clients:
             await client.aclose()

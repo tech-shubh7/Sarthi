@@ -31,6 +31,7 @@ class Priority(IntEnum):
     NORMAL = 0
     SOURCE = 50
     ALERT = 100
+    FRESH_JOB = 110  # new source intake ahead of queued historical work
     APPLY = 150
     SUBMIT = 200
 

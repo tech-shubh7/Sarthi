@@ -57,6 +57,34 @@ def test_plan_sources_skips_bad_entries() -> None:
     assert plan_sources([], [], HOUR, HOUR) == []
 
 
+def test_plan_sources_accepts_public_company_urls_and_deduplicates_watches() -> None:
+    workday = "https://acme.wd12.myworkdayjobs.com/en-US/External"
+    planned = plan_sources(
+        [],
+        [
+            "greenhouse/razorpay",
+            "https://boards.greenhouse.io/razorpay/",
+            "https://jobs.ashbyhq.com/Example",
+            workday,
+            f"workday/{workday}",
+            "https://not-a-known-board.example/jobs",
+            "https://local-user@boards.greenhouse.io/razorpay",
+            "https://boards.greenhouse.io:8080/razorpay",
+            "http://boards.greenhouse.io/razorpay",
+        ],
+        HOUR,
+        HOUR / 2,
+        jobgether=True,
+    )
+    assert [item.source.name for item in planned] == [
+        "boards:jobgether",
+        "greenhouse:razorpay",
+        "ashby:Example",
+        f"workday:{workday}",
+    ]
+    assert planned[0].kind == "boards" and planned[0].every == HOUR
+
+
 def test_plan_sources_adds_feeds_and_freehire() -> None:
     planned = plan_sources(
         [], [], HOUR, HOUR, feeds=["Remotive", "remotive", "hackernews", "myspace"], freehire=True

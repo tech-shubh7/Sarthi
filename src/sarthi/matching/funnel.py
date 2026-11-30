@@ -48,15 +48,17 @@ def _clamp(value: float) -> int:
     return max(0, min(100, round(value)))
 
 
-async def evaluate(
+async def evaluate(  # noqa: PLR0913 (explicit scoring inputs)
     job: JobPosting,
     profile: Profile,
     now: datetime,
     thresholds: Thresholds = Thresholds(),  # noqa: B008  (frozen dataclass, safe default)
     ai: AiScorer | None = None,
+    *,
+    first_seen_at: datetime | None = None,
 ) -> MatchResult:
     """Run the funnel for one job."""
-    rules = check_rules(job, profile, now=now)
+    rules = check_rules(job, profile, now=now, first_seen_at=first_seen_at)
     if not rules.eligible:
         outcome = decide(rules, 0, thresholds)
         return MatchResult(0, outcome, (), rules.notes, ai_used=False)
@@ -80,7 +82,9 @@ async def evaluate(
             outcome = Outcome(Decision.DIGEST, "unread")
         return MatchResult(score, outcome, (UNREAD_LINE, *reasons)[:MAX_REASONS], rules.notes, ai_used=False)
     ai_verdict: AiScore | None = None
-    ai_wanted = ai is not None and ai.available and free_score >= thresholds.ai_from
+    # A model cannot confirm missing pay or a user's years of experience.
+    review_required = rules.salary_unverified or rules.experience_gap
+    ai_wanted = not review_required and ai is not None and ai.available and free_score >= thresholds.ai_from
     if ai is not None and ai_wanted:
         ai_verdict = await ai.score(job, profile)
 

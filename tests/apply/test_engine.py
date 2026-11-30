@@ -62,6 +62,57 @@ async def test_fill_then_submit_with_the_code(engine: ApplyEngine, resume: Path)
     assert (await engine.submit("job-1", result.code)).outcome == "expired"  # single use
 
 
+async def test_oldest_preview_is_released_without_sending_it(
+    engine: ApplyEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sarthi.apply.engine.MAX_OPEN_PREVIEWS", 2)
+    context = FormContext(ASHA)
+    first = await engine.fill("first", url("submit_consent.html"), context)
+    oldest = engine._open["first"].page
+    second = await engine.fill("second", url("submit_consent.html"), context)
+    third = await engine.fill("third", url("submit_consent.html"), context)
+
+    assert oldest.is_closed()
+    assert (await engine.submit("first", first.code)).outcome == "expired"
+    assert engine.can_submit("second", second.code)
+    assert engine.can_submit("third", third.code)
+    assert not engine.can_submit("third", "💡")
+
+
+async def test_cleanup_and_capacity_limit_do_not_close_an_in_progress_submit(
+    engine: ApplyEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sarthi.apply.engine.MAX_OPEN_PREVIEWS", 2)
+    context = FormContext(ASHA)
+    first = await engine.fill("first", url("submit_consent.html"), context)
+    submitting = engine._open["first"].page
+    second = await engine.fill("second", url("submit_consent.html"), context)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    press_submit = adapters.press_submit
+
+    async def held_press_submit(*args: object, **kwargs: object) -> tuple[str, str] | None:
+        entered.set()
+        await release.wait()
+        return await press_submit(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(adapters, "press_submit", held_press_submit)
+    submission = asyncio.create_task(engine.submit("first", first.code))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        third = await engine.fill("third", url("submit_consent.html"), context)
+        assert not engine.can_submit("second", second.code)
+        assert engine.can_submit("third", third.code)
+        monkeypatch.setattr("sarthi.apply.engine.PAGE_IDLE_S", 0)
+        await engine.close_idle()
+        assert not engine.can_submit("third", third.code)
+        assert not submitting.is_closed()
+    finally:
+        release.set()
+        outcome = await submission
+    assert outcome.outcome == "submitted", outcome.detail
+
+
 async def test_required_questions_without_an_answer_block_submitting(
     engine: ApplyEngine, resume: Path
 ) -> None:

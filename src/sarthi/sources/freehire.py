@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Sequence
 from typing import Any
 
 import httpx
@@ -104,8 +105,11 @@ class FreehireSource:
 
     name = "search:freehire"
 
-    def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
-        """``transport`` is injectable for tests."""
+    def __init__(
+        self, *, sources: Sequence[str] = (), transport: httpx.AsyncBaseTransport | None = None
+    ) -> None:
+        """Read the full catalog unless particular upstream source names are configured."""
+        self._sources = ",".join(dict.fromkeys(item.strip().lower() for item in sources if item.strip()))
         self._transport = transport
 
     @staticmethod
@@ -131,7 +135,10 @@ class FreehireSource:
     async def _search(self, http: httpx.AsyncClient, role: str, query: SearchQuery) -> list[dict[str, Any]]:
         jobs: list[dict[str, Any]] = []
         for page in range(MAX_PAGES):
-            body = await web.fetch_json(http, self.name, API, **self._params(role, query, page * PAGE))
+            params = self._params(role, query, page * PAGE)
+            if self._sources:
+                params["source"] = self._sources
+            body = await web.fetch_json(http, self.name, API, **params)
             data = _dict(body).get("data")
             meta = _dict(_dict(body).get("meta"))
             if not isinstance(data, list):

@@ -18,6 +18,9 @@ import random
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from urllib.parse import urlsplit
+
+from ats_scrapers import resolve_careers_url
 
 from sarthi.clock import Clock, from_iso, utcnow
 from sarthi.db.source_state import SourceState, SourceStateStore
@@ -32,6 +35,7 @@ from sarthi.sources.feeds import FEEDS, FeedSource
 from sarthi.sources.freehire import FreehireSource
 from sarthi.sources.hackernews import HackerNewsSource
 from sarthi.sources.ingest import Ingestor
+from sarthi.sources.jobgether import JobgetherSource
 
 log = logging.getLogger(__name__)
 
@@ -62,8 +66,10 @@ def plan_sources(  # noqa: PLR0913  (one argument per source group)
     feeds_every: timedelta = timedelta(hours=1),
     freehire: bool = False,
     searches: Sequence[Source] = (),
+    jobgether: bool = False,
+    freehire_sources: Sequence[str] = (),
 ) -> list[Planned]:
-    """The sources to watch. Company entries look like ``"greenhouse/razorpay"``; bad ones are skipped.
+    """Plan searches, feeds and company boards. Bad company entries are skipped.
 
     ``searches`` are more role searches (Adzuna, Jooble), read on the boards' schedule.
     """
@@ -77,7 +83,9 @@ def plan_sources(  # noqa: PLR0913  (one argument per source group)
             for board in boards
         )
     if freehire:
-        planned.append(Planned(FreehireSource(), "boards", boards_every))
+        planned.append(Planned(FreehireSource(sources=freehire_sources), "boards", boards_every))
+    if jobgether:
+        planned.append(Planned(JobgetherSource(), "boards", boards_every))
     planned += [Planned(search, "boards", boards_every) for search in searches]
     for feed in dict.fromkeys(f.strip().lower() for f in feeds):
         if feed == "hackernews":
@@ -86,15 +94,40 @@ def plan_sources(  # noqa: PLR0913  (one argument per source group)
             planned.append(Planned(FeedSource(feed), "feed", feeds_every))
         else:
             log.warning("feed %r skipped: known feeds are %s, hackernews", feed, ", ".join(FEEDS))
+    companies: dict[str, CompanyBoardSource] = {}
     for entry in watch_companies:
-        system, slash, slug = entry.strip().partition("/")
-        if not slash or not system or not slug:
-            log.warning(
-                "company board %r skipped: use <hiring system>/<company>, e.g. greenhouse/razorpay", entry
-            )
+        if (source := _company_board(entry)) is None:
+            log.warning("company board skipped: use a supported careers URL or hiring system/company")
             continue
-        planned.append(Planned(CompanyBoardSource(system.lower(), slug), "company", companies_every))
+        companies.setdefault(source.name, source)
+    planned.extend(Planned(company, "company", companies_every) for company in companies.values())
     return planned
+
+
+def _company_board(entry: str) -> CompanyBoardSource | None:
+    value = entry.strip()
+    if value.casefold().startswith(("https://", "http://")):
+        try:
+            parsed = urlsplit(value)
+            if (
+                parsed.scheme != "https"
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.port not in (None, 443)
+            ):
+                return None
+            resolved = resolve_careers_url(value)
+        except ValueError:
+            return None
+        return CompanyBoardSource(str(resolved.ats), resolved.slug) if resolved else None
+    system, slash, slug = value.partition("/")
+    if not system.strip().replace("-", "").replace("_", "").isalnum():
+        return None
+    return (
+        CompanyBoardSource(system.strip().lower(), slug.strip())
+        if slash and system.strip() and slug.strip()
+        else None
+    )
 
 
 def look_back_hours(kind: str, state: SourceState | None, now: datetime) -> int:

@@ -3,9 +3,16 @@
 {% block step %}
 {% if r.queue_status == 'running' %}
 <span class="pill info">Processing</span>
+{% elif r.queue_status == 'ai_budget' %}
+<span class="pill info">Waiting for AI spending limit</span>
+{% elif r.queue_status == 'ai_provider' %}
+<span class="pill info">Waiting for AI provider</span>
 {% elif r.queue_status == 'retry' %}
 <span class="pill info">Waiting to retry</span>
 {% else %}
 <span class="pill info">Queued</span>
+{% endif %}
+{% if r.retry_at and r.queue_status != 'running' %}
+<time class="job-sub" datetime="{{ r.retry_at }}">{{ retry_label(r.retry_at) }}</time>
 {% endif %}
 {% endblock %}

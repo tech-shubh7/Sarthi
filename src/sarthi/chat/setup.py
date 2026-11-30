@@ -741,7 +741,7 @@ class SetupFlow:
         await self.api.send_message(chat_id, summary(profile), choices)
 
     def _rematch(self, profile: Profile) -> int:
-        recent = self.jobs.ids_active_since(self._clock() - profile.preferences.max_job_age)
+        recent = self.jobs.ids_recent_since(self._clock() - profile.preferences.max_job_age)
         for job_id in recent:
             self.queue.enqueue(names.MATCH, job_id, priority=Priority.BACKGROUND)
         return len(recent)

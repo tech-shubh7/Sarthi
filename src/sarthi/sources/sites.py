@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from functools import cache
 
+from ats_scrapers.source_kind import GOV_BOARDS, JOB_BOARDS
 from jobspy.model import Site
 
 from sarthi.sources.aggregators import AdzunaSource, JoobleSource
@@ -28,7 +29,10 @@ AGGREGATORS = frozenset(name.removeprefix(BOARDS) for name in (AdzunaSource.name
 # Sites that are boards, feeds or searches, even where ATS-Scrapers also has a reader for them.
 NOT_CAREER_PAGES = (
     JOBSPY_SITES
+    | JOB_BOARDS
+    | GOV_BOARDS
     | AGGREGATORS
+    | {"jobgether"}
     | set(FEEDS)
     | {HackerNewsSource.name.partition(":")[2], FreehireSource.name.partition(":")[2]}
 )
@@ -51,8 +55,8 @@ def reader_of(site: str, names: Collection[str]) -> str | None:
             return name
     if site in LOCAL_BOARDS:  # legacy grouped readers also searched country boards
         return next((n for n in boards if "+" in n), None)
+    if CatalogSource.name in names and (site in career_systems() or site in JOB_BOARDS | GOV_BOARDS):
+        return CatalogSource.name
     if site in career_systems():
-        if CatalogSource.name in names:
-            return CatalogSource.name
         return next((n for n in sorted(names) if n.startswith(f"{site}:")), None)  # a watched company
     return None

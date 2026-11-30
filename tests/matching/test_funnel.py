@@ -66,6 +66,13 @@ async def test_ineligible_jobs_never_reach_the_ai() -> None:
     assert (result.decision, result.score, ai.calls) == (Decision.HIDE, 0, 0)
 
 
+async def test_unverified_pay_waits_for_review_without_spending_ai_quota() -> None:
+    ai = FakeAi(AiScore(99, 1.0))
+    profile = make_profile(min_salary={"currency": "INR", "minimum": 500_000})
+    result = await evaluate(make_job(salary=None), profile, NOW, ai=ai)
+    assert (result.decision, result.outcome.rule, ai.calls) == (Decision.DIGEST, "salary_unverified", 0)
+
+
 async def test_weak_free_score_never_reaches_the_ai() -> None:
     ai = FakeAi(AiScore(99, 1.0))
     job = make_job(title="Sales Manager", description="Field sales.")

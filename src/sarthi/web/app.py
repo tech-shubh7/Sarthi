@@ -46,6 +46,7 @@ from sarthi.web.application_view import (
     blockers,
     login_groups,
     page_for,
+    retry_label,
     summary,
 )
 from sarthi.web.apply_kit import apply_kit
@@ -257,6 +258,7 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
                 "ov": overview,
                 "inbox": inbox_counts,
                 "ago": lambda iso: ago(iso, now),
+                "retry_label": lambda iso: retry_label(iso, now),
                 "csrf": token,
                 "can_edit": actions is not None,
                 "done": done,

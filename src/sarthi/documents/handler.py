@@ -78,6 +78,7 @@ LAST_TRY = MAX_ATTEMPTS  # on the queue's last attempt, the plain fallbacks are 
 AI_DOWN_WAIT = timedelta(hours=26)
 AI_DOWN_RECHECK_S = 2 * 3600.0
 AI_WAIT_KEY = "ai_waiting_since"
+AI_WAIT_REASON_KEY = "ai_wait_reason"
 
 
 class _AiStillBusyError(Exception):
@@ -235,11 +236,12 @@ class DocumentMaker:
         try:
             report = await self.make(task.key, profile, tries=Tries(task.attempts, hold=hold))
         except BudgetExhaustedError as error:
-            raise DeferError(error.retry_after) from error
+            raise DeferError(error.retry_after, {**task.payload, AI_WAIT_REASON_KEY: "budget"}) from error
         except _AiStillBusyError as error:
             log.info("%s: the AI is still busy; the tailored resume waits for it", task.key)
             started = since or to_iso(self._clock())
-            raise DeferError(AI_DOWN_RECHECK_S, {**task.payload, AI_WAIT_KEY: started}) from error
+            note = {**task.payload, AI_WAIT_KEY: started, AI_WAIT_REASON_KEY: "provider"}
+            raise DeferError(AI_DOWN_RECHECK_S, note) from error
         except PermanentError as error:
             self._ready(task, {"error": str(error)})
             return

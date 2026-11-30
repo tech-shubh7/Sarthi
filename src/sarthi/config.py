@@ -66,9 +66,11 @@ class Settings(BaseSettings):
     )
     digest_hour: int = Field(default=19, ge=0, le=23, description="Local hour for the daily digest.")
 
-    # Job sources. Company boards are "<hiring system>/<company slug>", e.g. "greenhouse/razorpay".
+    # Job sources.
     job_boards: list[str] = Field(default=["linkedin", "indeed"], description="JobSpy boards to search.")
-    watch_companies: list[str] = Field(default=[], description="Company boards to watch.")
+    watch_companies: list[str] = Field(
+        default=[], description="Company boards to watch as public careers URLs or hiring system/slug."
+    )
     boards_every_minutes: int = Field(default=60, ge=15)
     companies_every_minutes: int = Field(default=30, ge=5)
     feeds: list[str] = Field(
@@ -88,6 +90,8 @@ class Settings(BaseSettings):
     freehire: bool = Field(
         default=True, description="Search Freehire (~430 job sites and hiring systems) for your roles."
     )
+    freehire_sources: list[str] = Field(default=[], description="Limit Freehire to these source names.")
+    jobgether: bool = Field(default=False, description="Search Jobgether's public remote-jobs API.")
     catalog: bool = Field(
         default=True,
         description="Search ATS-Scrapers' daily snapshot of ~192k company boards (~100 MB a day).",

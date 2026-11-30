@@ -13,7 +13,7 @@ import zlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sarthi.clock import Clock, to_iso, utcnow
+from sarthi.clock import Clock, from_iso, to_iso, utcnow
 from sarthi.db.connection import transaction
 from sarthi.jobs.dedupe import job_id_for_url, normalise_url, role_key
 from sarthi.jobs.models import JobPosting
@@ -125,6 +125,21 @@ class JobStore:
             (to_iso(since),),
         )
         return [str(row["id"]) for row in rows]
+
+    def ids_recent_since(self, since: datetime) -> list[str]:
+        """Ids within the freshness window, putting previously strong matches and newer listings first."""
+        rows = self._conn.execute(
+            "SELECT j.id FROM job j LEFT JOIN job_match m ON m.job_id = j.id"
+            " WHERE coalesce(j.posted_at, j.first_seen_at) >= ?"
+            " ORDER BY (m.decision IS 'alert') DESC, coalesce(j.posted_at, j.first_seen_at) DESC, j.id",
+            (to_iso(since),),
+        )
+        return [str(row["id"]) for row in rows]
+
+    def first_seen_at(self, job_id: str) -> datetime | None:
+        """The saved discovery time of a listing whose publication date is unknown."""
+        row = self._conn.execute("SELECT first_seen_at FROM job WHERE id = ?", (job_id,)).fetchone()
+        return from_iso(row["first_seen_at"]) if row else None
 
     def is_recent(self, job_id: str, since: datetime) -> bool:
         """Whether the publication time, or discovery time if missing, is within the window."""

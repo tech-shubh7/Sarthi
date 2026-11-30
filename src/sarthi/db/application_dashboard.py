@@ -72,16 +72,23 @@ class ApplicationItem:
     resume: bool
     letter: bool
     queue_status: str
+    retry_at: str | None
 
 
 _BOARD = """
 WITH questions AS (
     SELECT job_id, count(*) AS count FROM pending_question GROUP BY job_id
-), active AS (
-    SELECT t.key AS job_id, max(coalesce(t.started_at, t.run_after)) AS updated_at,
+), active_tasks AS (
+    SELECT t.key AS job_id, coalesce(t.started_at, t.run_after) AS updated_at, t.run_after,
            CASE
-               WHEN max(t.status = 'running') THEN 'running'
-               WHEN max(t.last_error IS NOT NULL) THEN 'retry'
+               WHEN t.status = 'running' THEN 'running'
+               WHEN t.type = 'documents' AND json_extract(t.payload, '$.ai_wait_reason') = 'budget'
+                   THEN 'ai_budget'
+               WHEN t.type = 'documents' AND (
+                   json_extract(t.payload, '$.ai_wait_reason') = 'provider'
+                   OR json_extract(t.payload, '$.ai_waiting_since') IS NOT NULL
+               ) THEN 'ai_provider'
+               WHEN t.last_error IS NOT NULL THEN 'retry'
                ELSE 'pending'
            END AS queue_status
     FROM task t
@@ -92,7 +99,21 @@ WITH questions AS (
             SELECT 1 FROM app_state s WHERE s.key = 'auto_apply.job.' || t.key AND s.value = '1'
         ))
     )
-    GROUP BY t.key
+), active AS (
+    SELECT job_id, max(updated_at) AS updated_at,
+           CASE
+               WHEN max(queue_status = 'running') THEN 'running'
+               WHEN max(queue_status = 'ai_budget') THEN 'ai_budget'
+               WHEN max(queue_status = 'ai_provider') THEN 'ai_provider'
+               WHEN max(queue_status = 'retry') THEN 'retry'
+               ELSE 'pending'
+           END AS queue_status,
+           coalesce(
+               min(CASE WHEN queue_status IN ('ai_budget', 'ai_provider') THEN run_after END),
+               min(CASE WHEN queue_status = 'retry' THEN run_after END)
+           ) AS retry_at
+    FROM active_tasks
+    GROUP BY job_id
 ), keys AS (
     SELECT job_id FROM application UNION SELECT job_id FROM questions UNION SELECT job_id FROM active
 ), board AS (
@@ -100,7 +121,7 @@ WITH questions AS (
            coalesce(json_extract(j.posting, '$.apply_url'), j.canonical_url) AS url,
            coalesce(a.site, '') AS site, coalesce(a.updated_at, t.updated_at, j.first_seen_at) AS updated_at,
            coalesce(a.status, '') AS status, coalesce(a.detail, '') AS detail,
-           coalesce(q.count, 0) AS questions, coalesce(t.queue_status, '') AS queue_status,
+           coalesce(q.count, 0) AS questions, coalesce(t.queue_status, '') AS queue_status, t.retry_at,
            CASE
                WHEN a.status IN ('submitted', 'applied_by_user') THEN 'submitted'
                WHEN a.status = 'needs_human' AND (
@@ -205,7 +226,7 @@ class ApplicationDashboard:
             ApplicationItem(
                 r["job_id"], r["title"], r["company"], r["url"], r["site"], r["updated_at"],
                 r["reply_kind"], ApplicationView(r["stage"]), r["status"], r["detail"], r["questions"],
-                bool(r["resume_file"]), bool(r["letter_file"]), r["queue_status"],
+                bool(r["resume_file"]), bool(r["letter_file"]), r["queue_status"], r["retry_at"],
             )
             for r in rows
         ]  # fmt: skip

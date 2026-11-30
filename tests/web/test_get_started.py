@@ -35,7 +35,7 @@ def test_only_what_is_still_missing_is_asked(
 ) -> None:
     actions = FakeActions(profile=None)
     html = _overview(conn, tmp_path, clock, actions)
-    assert "AI key added." in html and "Add your profile." in html
+    assert "AI configured for matching." in html and "Add your profile." in html
 
 
 def test_a_set_up_sarthi_shows_no_checklist(

@@ -27,6 +27,12 @@ _LEGACY_UNCONFIRMED = "it may have been sent"
 _PRESS_PREFIX = "apply.press_started."
 
 
+def _site_aliases(site: str) -> tuple[str, str]:
+    """Group a site's bare and www hosts without merging unrelated subdomains."""
+    domain = site.removeprefix("www.")
+    return domain, f"www.{domain}"
+
+
 @dataclass(frozen=True, slots=True)
 class ApplicationRecord:
     """One application."""
@@ -153,8 +159,9 @@ class ApplicationStore:
     def sent_to_site_since(self, site: str, since: datetime) -> int:
         """Applications Sarthi submitted to ``site`` since ``since``."""
         row = self._conn.execute(
-            "SELECT count(*) FROM application WHERE site = ? AND status = 'submitted' AND submitted_at >= ?",
-            (site, to_iso(since)),
+            "SELECT count(*) FROM application WHERE site IN (?, ?) AND status = 'submitted'"
+            " AND submitted_at >= ?",
+            (*_site_aliases(site), to_iso(since)),
         ).fetchone()
         return int(row[0])
 
@@ -163,9 +170,9 @@ class ApplicationStore:
         if not site:
             return False
         row = self._conn.execute(
-            "SELECT 1 FROM application WHERE site = ? AND status = 'needs_human' AND updated_at >= ?"
+            "SELECT 1 FROM application WHERE site IN (?, ?) AND status = 'needs_human' AND updated_at >= ?"
             " AND (detail LIKE '%blocks automated browsers%' OR detail LIKE '%firewall%') LIMIT 1",
-            (site, to_iso(since)),
+            (*_site_aliases(site), to_iso(since)),
         ).fetchone()
         return row is not None
 
@@ -173,11 +180,10 @@ class ApplicationStore:
         """True when ``site`` already showed a sign-in wall since ``since`` (its other jobs stay quiet)."""
         if not site:
             return False
-        domain = site.removeprefix("www.")
         row = self._conn.execute(
             "SELECT 1 FROM application WHERE site IN (?, ?) AND status = 'needs_human' AND updated_at >= ?"
             " AND (detail LIKE '%sign-in check%' OR detail LIKE '%signed out%') LIMIT 1",
-            (domain, f"www.{domain}", to_iso(since)),
+            (*_site_aliases(site), to_iso(since)),
         ).fetchone()
         return row is not None
 

@@ -35,16 +35,37 @@ def test_jobs_waiting_for_a_login_are_found_by_site(conn: sqlite3.Connection, jo
     assert store.waiting_for_login("in_eed.com") == []  # LIKE wildcards are literal
 
 
+@pytest.mark.parametrize("stored_site", ["indeed.com", "www.indeed.com"])
 def test_login_cooldown_is_shared_by_www_aliases(
-    conn: sqlite3.Connection, job_store: JobStore, clock: FakeClock
+    conn: sqlite3.Connection, job_store: JobStore, clock: FakeClock, stored_site: str
 ) -> None:
     store = ApplicationStore(conn, clock=clock)
     job = job_store.save(make_job()).job_id
-    store.record(job, ApplicationStatus.NEEDS_HUMAN, site="www.indeed.com", detail="Signed out")
+    store.record(job, ApplicationStatus.NEEDS_HUMAN, site=stored_site, detail="Signed out")
     assert store.login_wall_since("indeed.com", clock() - timedelta(hours=3))
+    assert store.login_wall_since("www.indeed.com", clock() - timedelta(hours=3))
+    assert not store.login_wall_since("in.indeed.com", clock() - timedelta(hours=3))
     assert not store.login_wall_since("linkedin.com", clock() - timedelta(hours=3))
     clock.advance(timedelta(hours=4).total_seconds())
     assert not store.login_wall_since("indeed.com", clock() - timedelta(hours=3))
+
+
+def test_daily_limit_and_firewall_cooldown_are_shared_by_www_aliases(
+    conn: sqlite3.Connection, job_store: JobStore, clock: FakeClock
+) -> None:
+    store = ApplicationStore(conn, clock=clock)
+    sent = job_store.save(make_job(url="https://www.example.com/sent", company="First Company")).job_id
+    blocked = job_store.save(make_job(url="https://example.com/blocked", company="Second Company")).job_id
+    store.record(sent, ApplicationStatus.SUBMITTED, site="www.example.com")
+    store.record(blocked, ApplicationStatus.NEEDS_HUMAN, site="example.com", detail="Firewall blocked it")
+
+    since = clock() - timedelta(hours=1)
+    assert store.sent_to_site_since("example.com", since) == 1
+    assert store.sent_to_site_since("www.example.com", since) == 1
+    assert store.sent_to_site_since("jobs.example.com", since) == 0
+    assert store.firewall_blocked_since("example.com", since)
+    assert store.firewall_blocked_since("www.example.com", since)
+    assert not store.firewall_blocked_since("jobs.example.com", since)
 
 
 @pytest.mark.parametrize("sent", [ApplicationStatus.SUBMITTED, ApplicationStatus.APPLIED_BY_USER])

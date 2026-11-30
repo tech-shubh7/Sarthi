@@ -88,14 +88,15 @@ from sarthi.web.sources_view import SiteMap
 log = logging.getLogger(__name__)
 
 WORKER_CONCURRENCY = 3
+FETCH_CONCURRENCY = 3
+MATCH_CONCURRENCY = 2
 USER_CONCURRENCY = 2
 DOCUMENT_CONCURRENCY = 2
 BROWSER_TASKS = frozenset({names.RESUME_PREFLIGHT, names.APPLY, names.SUBMIT})
 BROWSER_PROFILE = "browser-profile"  # the user's site logins (LinkedIn, Naukri), kept on their computer
 _SAYING: set[asyncio.Task[Any]] = set()  # messages sent beside a browser window (kept until they finish)
-BACKGROUND_TASKS = frozenset(
-    {names.SOURCE_CHECK, names.FILL_TEXT, names.MATCH, names.CATCHUP, names.MAIL_CHECK, names.QUIET_CHECK}
-)
+SCHEDULED_TASKS = frozenset({names.SOURCE_CHECK, names.CATCHUP, names.MAIL_CHECK, names.QUIET_CHECK})
+BACKGROUND_TASKS = SCHEDULED_TASKS | {names.FILL_TEXT, names.MATCH}
 MATCH_LOGIC_KEY = "matching.logic"
 ALIVE_KEY = "app.alive"  # last time a running Sarthi was seen (ISO), for catch-up after the computer was off
 AUTO_CATCHUP_AFTER = timedelta(hours=6)
@@ -150,7 +151,7 @@ class WebActions:
     def save_profile(self, profile: Profile) -> int:
         """Save it and queue recent jobs to be matched again (as a Telegram setup save does)."""
         save_profile(self._path, profile)
-        recent = self._app.bot.jobs.ids_active_since(self._app.clock() - profile.preferences.max_job_age)
+        recent = self._app.bot.jobs.ids_recent_since(self._app.clock() - profile.preferences.max_job_age)
         for job_id in recent:
             self._app.queue.enqueue(names.MATCH, job_id, priority=Priority.BACKGROUND)
         return len(recent)
@@ -469,9 +470,21 @@ class App:
         await self.documents.handle(task)
 
     def worker(self) -> Worker:
-        """Background work: reading sources and matching (slow, AI-heavy, never what the user waits on)."""
-        handlers = {t: h for t, h in self.handlers().items() if t in BACKGROUND_TASKS}
+        """Poll sources and mail independently of the backlog of jobs to fetch or score."""
+        handlers = {t: h for t, h in self.handlers().items() if t in SCHEDULED_TASKS}
         return Worker(self.queue, handlers, concurrency=WORKER_CONCURRENCY, name="background")
+
+    def fetch_worker(self) -> Worker:
+        """Read posting pages without using the slots reserved for scoring and source checks."""
+        return Worker(
+            self.queue, {names.FILL_TEXT: self.filler.handle}, concurrency=FETCH_CONCURRENCY, name="job-fetch"
+        )
+
+    def match_worker(self) -> Worker:
+        """Keep scoring jobs whose text is ready even when the page-fetch queue is full."""
+        return Worker(
+            self.queue, {names.MATCH: self.matcher.handle}, concurrency=MATCH_CONCURRENCY, name="matching"
+        )
 
     def user_worker(self) -> Worker:
         """Deliver notifications and check forms independently of document and browser work."""
@@ -527,14 +540,14 @@ class App:
         profile = self.sources.profile()
         age = profile.preferences.max_job_age if profile else timedelta(days=DEFAULT_JOB_AGE_DAYS)
         cutoff = self.clock() - age
-        ids = jobs.ids_active_since(cutoff)
+        ids = jobs.ids_recent_since(cutoff)
         for job_id in ids:
-            self.queue.enqueue(self._rematch_task(job_id, cutoff), job_id, priority=Priority.NORMAL)
+            self.queue.enqueue(self._rematch_task(job_id), job_id, priority=Priority.NORMAL)
         chats.set_state(MATCH_LOGIC_KEY, LOGIC_VERSION)
         log.info("matching logic changed: %d recent job(s) queued to be matched again", len(ids))
         return len(ids)
 
-    def _rematch_task(self, job_id: str, cutoff: datetime) -> str:
+    def _rematch_task(self, job_id: str) -> str:
         """``fill_text`` for a job saved before its page was read (a title or a snippet only), else ``match``.
 
         Matching it again on a title alone checks nothing the new logic reads (years asked, level, skills).
@@ -542,12 +555,12 @@ class App:
         if not self.settings.fill_text:
             return names.MATCH
         job = self.bot.jobs.get(job_id)
-        if job is None or not self.bot.jobs.is_recent(job_id, cutoff):
+        if job is None:
             return names.MATCH
         if not job.description_complete:
             return names.FILL_TEXT
         text = self.bot.jobs.full_text(job_id) or job.description
-        if len(text) > len(job.description) and job.source not in CUT_SOURCES:
+        if job.source not in CUT_SOURCES and len(text) > len(job.description):
             return names.MATCH
         # Older source rows can say a title or a known feed excerpt is complete.
         minimum = CUT_TEXT_CHARS if job.source in CUT_SOURCES else SNIPPET_CHARS
@@ -565,7 +578,14 @@ class App:
             await self.catch_up_after_absence()
         except (RetryableError, PermanentError) as error:
             log.warning("could not start the catch-up after a break: %s", error)
-        workers = (self.worker(), self.user_worker(), self.document_worker(), self.browser_worker())
+        workers = (
+            self.worker(),
+            self.user_worker(),
+            self.document_worker(),
+            self.browser_worker(),
+            self.fetch_worker(),
+            self.match_worker(),
+        )
         self.bot.site_login = self.site_login
         self.bot.finish_by_hand = self.finish_by_hand
         warm = asyncio.create_task(browser_executable())  # found now, so a login click does not wait for it
@@ -894,7 +914,14 @@ class App:
         self.rematch_after_upgrade()
         if not self.bot.catchup.start(hours):
             log.info("a catch-up is already running; waiting for it")
-        workers = (self.worker(), self.user_worker(), self.document_worker(), self.browser_worker())
+        workers = (
+            self.worker(),
+            self.user_worker(),
+            self.document_worker(),
+            self.browser_worker(),
+            self.fetch_worker(),
+            self.match_worker(),
+        )
         tasks = [asyncio.create_task(worker.run()) for worker in workers]
         deadline = self.clock() + timeout
         try:
@@ -1015,7 +1042,7 @@ def _telegram_api(settings: Settings) -> tuple[TelegramApi, str, RelayLink | Non
     return api, mode, relay, connector
 
 
-def build(settings: Settings, clock: Clock = utcnow) -> App:
+def build(settings: Settings, clock: Clock = utcnow) -> App:  # noqa: PLR0915 (application wiring)
     """Wire Sarthi from ``settings``. Raises ``SetupError`` when a configured way to Telegram fails."""
     api, mode, relay, connector = _telegram_api(settings)
     conn = connect(settings.db_path)
@@ -1107,18 +1134,23 @@ def build(settings: Settings, clock: Clock = utcnow) -> App:
         feeds=settings.feeds,
         feeds_every=timedelta(minutes=settings.feeds_every_minutes),
         freehire=settings.freehire,
+        freehire_sources=settings.freehire_sources,
+        jobgether=settings.jobgether,
         searches=aggregator_sources(settings),
     )
     ingestor = Ingestor(jobs, queue, states, fill_text=settings.fill_text)
     sources = SourceScheduler(planned, ingestor, states, queue, profile, clock=clock)
 
-    def should_fetch(job: JobPosting) -> bool:
+    def should_fetch(job_id: str, job: JobPosting) -> bool:
         current = profile()
         if current is None:
             return True
+        now = clock()
+        if not jobs.is_recent(job_id, now - current.preferences.max_job_age):
+            return False
         # A complete posting can resolve an ambiguous grade, so preflight only checks listing facts.
         return check_rules(
-            job.model_copy(update={"description": ""}), current, match_experience=False, now=clock()
+            job.model_copy(update={"description": ""}), current, match_experience=False, now=now
         ).eligible
 
     filler = TextFiller(jobs, queue, Fetcher(render_js=settings.fill_render_js), should_fetch=should_fetch)

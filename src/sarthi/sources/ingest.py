@@ -88,7 +88,7 @@ class Ingestor:
             new += 1
             if queue_new:
                 task = names.FILL_TEXT if self.fill_text and not posting.description_complete else MATCH_TASK
-                self.queue.enqueue(task, job_id, priority=Priority.ALERT)
+                self.queue.enqueue(task, job_id, priority=Priority.FRESH_JOB)
                 queued += 1
 
         self.states.record_success(source.name)

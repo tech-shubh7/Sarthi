@@ -17,7 +17,7 @@ from sarthi.db.jobs import JobStore
 from sarthi.db.matches import MatchStore
 from sarthi.db.tasks import TaskRecord
 from sarthi.documents import handler
-from sarthi.documents.handler import LAST_TRY, NO_AI, NO_RESUME, DocumentMaker
+from sarthi.documents.handler import AI_WAIT_REASON_KEY, LAST_TRY, NO_AI, NO_RESUME, DocumentMaker
 from sarthi.documents.html_resume import resume_pdf_html
 from sarthi.documents.inplace import OwnDesign
 from sarthi.documents.render import TypstUnavailableError, pdf_text, resume_pdf
@@ -314,6 +314,7 @@ async def test_documents_wait_for_paid_budget_without_using_an_attempt(
     clock.advance(timedelta(hours=3).total_seconds())
     retried = queue.claim()
     assert retried and retried.key == job_id and retried.attempts == 1
+    assert retried.payload == {"apply": True, AI_WAIT_REASON_KEY: "budget"}
 
 
 async def test_a_busy_ai_is_waited_for_until_the_last_try(
@@ -596,6 +597,7 @@ async def test_an_application_waits_a_day_for_a_busy_ai_before_an_untailored_res
     assert waiting.value.seconds == AI_DOWN_RECHECK_S
     note = waiting.value.payload
     assert note is not None and note["apply"] is True and note[AI_WAIT_KEY]
+    assert note[AI_WAIT_REASON_KEY] == "provider"
     assert documents.get(job_id) is None  # nothing untailored made yet
 
     clock.advance(10 * 3600)  # still busy later the same day: the first note is kept

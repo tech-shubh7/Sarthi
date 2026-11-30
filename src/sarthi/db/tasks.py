@@ -33,6 +33,7 @@ class TaskRecord:
     payload: dict[str, Any]
     attempts: int  # including the current attempt
     ready_wait_s: float = 0.0
+    priority: int = 0
 
 
 class TaskStore:
@@ -58,7 +59,7 @@ class TaskStore:
 
         - pending: payload replaced, keeps the earlier ``run_after``, priority only ever rises
         - running: payload replaced and the task runs once more after the current attempt
-        - done / failed: reset to pending with a fresh attempt count
+        - done / failed: reset to pending with the new priority and a fresh attempt count
         """
         with transaction(self._conn) as c:
             c.execute(
@@ -66,7 +67,8 @@ class TaskStore:
                 "VALUES (:type, :key, :payload, 'pending', 0, :run_after, 0, :priority) "
                 "ON CONFLICT (type, key) DO UPDATE SET"
                 " payload = excluded.payload,"
-                " priority = max(priority, excluded.priority),"
+                " priority = CASE WHEN status IN ('done', 'failed') THEN excluded.priority"
+                "                  ELSE max(priority, excluded.priority) END,"
                 " run_after = CASE status"
                 "   WHEN 'pending' THEN min(run_after, excluded.run_after)"
                 "   WHEN 'running' THEN run_after"
@@ -97,7 +99,7 @@ class TaskStore:
             "UPDATE task SET status = 'running', attempts = attempts + 1, started_at = :now "  # noqa: S608
             "WHERE id = (SELECT id FROM task WHERE status = 'pending' AND run_after <= :now"
             f"{type_filter} ORDER BY priority DESC, run_after, id LIMIT 1) "
-            "RETURNING id, type, key, payload, attempts, run_after"
+            "RETURNING id, type, key, payload, attempts, run_after, priority"
         )
         with transaction(self._conn) as c:
             row = c.execute(sql, params).fetchone()
@@ -109,6 +111,7 @@ class TaskStore:
             key=row["key"],
             payload=json.loads(row["payload"]),
             attempts=row["attempts"],
+            priority=row["priority"],
             ready_wait_s=(from_iso(params["now"]) - from_iso(row["run_after"])).total_seconds(),
         )
 

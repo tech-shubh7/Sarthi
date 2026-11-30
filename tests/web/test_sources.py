@@ -42,7 +42,20 @@ def save(jobs: JobStore, source: str, company: str, n: int) -> None:
 def test_career_systems_are_hiring_systems_not_boards_or_feeds() -> None:
     systems = set(career_systems())
     assert {"greenhouse", "lever", "ashby", "keka", "darwinbox"} <= systems
-    assert not {"linkedin", "naukri", "remoteok", "weworkremotely", "freehire", "hackernews"} & systems
+    assert (
+        not {
+            "linkedin",
+            "naukri",
+            "remoteok",
+            "weworkremotely",
+            "freehire",
+            "hackernews",
+            "wellfound",
+            "eures",
+            "jobgether",
+        }
+        & systems
+    )
 
 
 @pytest.mark.parametrize(
@@ -55,6 +68,7 @@ def test_career_systems_are_hiring_systems_not_boards_or_feeds() -> None:
         ("remotive", "feed:remotive"),
         ("hackernews", "feed:hackernews"),
         ("greenhouse", "catalog:ats-scrapers"),
+        ("wellfound", "catalog:ats-scrapers"),
         ("arbeitnow", None),  # no longer read
         ("made-up-site", None),
     ],
@@ -130,18 +144,21 @@ def test_sources_page_shows_every_source_site_and_company_career_page(
     save(job_store, "freehire", "Hooli Systems", 6)
     save(job_store, "greenhouse", "Acme Labs", 2)
     save(job_store, "keka", "Vandelay Tech", 1)
+    save(job_store, "wellfound", "Startup Corp", 1)
 
     page = client.get("/sources").text
-    assert "of 4 read" in page
+    assert "of 4 tracked" in page
+    assert '<b class="stat-n">2</b><span class="stat-sub">of 4 tracked' in page
     assert "Supported hiring systems" in page
     assert "Not read yet" in page and "Next read queued" in page
     assert "Failing · 4 in a row" in page
     career = client.get("/sources/companies").text
     assert "has failed 4 times in a row" in career  # why company career pages stopped arriving
     seen = client.get("/sources/sites").text
-    for site in ("linkedin", "naukri", "freehire", "greenhouse", "keka"):
+    for site in ("linkedin", "naukri", "freehire", "greenhouse", "keka", "wellfound"):
         assert f"<b>{site}</b>" in seen
     assert "Acme Labs" in career and "Vandelay Tech" in career
+    assert "Startup Corp" not in career
     assert "Initech" not in career  # a job board, not a company's own career page
     assert "<meter" in seen and "style=" not in seen  # bars without inline styles (the CSP forbids them)
     assert '<td data-label="Jobs" class="num">5</td>' in page  # the job-board search: 3 LinkedIn + 2 Naukri

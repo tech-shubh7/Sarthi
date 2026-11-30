@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import signal
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Iterator
+from pathlib import Path
 from typing import Any
 
 import typer
+from filelock import FileLock, Timeout
 
 from sarthi import __version__
 from sarthi.app import BROWSER_PROFILE, SetupError, build, site_map
@@ -101,19 +103,33 @@ def relay() -> None:
         asyncio.run(serve())
 
 
+@contextlib.contextmanager
+def _worker_lock(data_dir: Path) -> Iterator[None]:
+    """Keep OS ownership of the queue and browser profile until the command exits."""
+    lock = FileLock(data_dir / "worker.lock")
+    try:
+        with lock.acquire(timeout=0):
+            yield
+    except Timeout:
+        typer.echo("This Sarthi data folder is in use. Stop the other Sarthi worker first.", err=True)
+        raise typer.Exit(code=1) from None
+
+
 @app.command()
 def run() -> None:
     """Run Sarthi: job sources, matching, Telegram alerts and the daily digest (Ctrl+C to stop)."""
-    try:
-        sarthi = build(get_settings())
-    except SetupError as error:
-        typer.echo(f"Cannot start: {error}", err=True)
-        raise typer.Exit(code=1) from None
-    # The dashboard's address is logged by the web server once it has its port: 8765 may be taken, and
-    # printing the setting here sent people to another program (2026-11-28).
-    typer.echo("Sarthi is running. Press Ctrl+C to stop.")
-    with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(until_terminated(sarthi.run()))
+    settings = get_settings()
+    with _worker_lock(settings.data_dir):
+        try:
+            sarthi = build(settings)
+        except SetupError as error:
+            typer.echo(f"Cannot start: {error}", err=True)
+            raise typer.Exit(code=1) from None
+        # The dashboard's address is logged by the web server once it has its port: 8765 may be taken, and
+        # printing the setting here sent people to another program (2026-11-28).
+        typer.echo("Sarthi is running. Press Ctrl+C to stop.")
+        with contextlib.suppress(KeyboardInterrupt):
+            asyncio.run(until_terminated(sarthi.run()))
 
 
 async def until_terminated(work: Coroutine[Any, Any, None]) -> None:
@@ -165,22 +181,24 @@ def catchup(
 
     For a computer that is on only part of the day: run it from cron or a startup task.
     """
-    try:
-        sarthi = build(get_settings())
-    except SetupError as error:
-        typer.echo(f"Cannot start: {error}", err=True)
-        raise typer.Exit(code=1) from None
-    problem = sarthi.catchup_problem()
-    if problem:
-        sarthi.conn.close()
-        typer.echo(f"Cannot catch up: {problem}", err=True)
-        raise typer.Exit(code=1)
-    typer.echo(f"Searching every source for the last {days} day(s)… results will arrive in Telegram.")
-    with contextlib.suppress(KeyboardInterrupt):
-        sent = asyncio.run(sarthi.run_catchup(days * 24))
-        typer.echo(
-            "Done: results sent to Telegram." if sent else "Stopped: results took too long (try again)."
-        )
+    settings = get_settings()
+    with _worker_lock(settings.data_dir):
+        try:
+            sarthi = build(settings)
+        except SetupError as error:
+            typer.echo(f"Cannot start: {error}", err=True)
+            raise typer.Exit(code=1) from None
+        problem = sarthi.catchup_problem()
+        if problem:
+            sarthi.conn.close()
+            typer.echo(f"Cannot catch up: {problem}", err=True)
+            raise typer.Exit(code=1)
+        typer.echo(f"Searching every source for the last {days} day(s)… results will arrive in Telegram.")
+        with contextlib.suppress(KeyboardInterrupt):
+            sent = asyncio.run(sarthi.run_catchup(days * 24))
+            typer.echo(
+                "Done: results sent to Telegram." if sent else "Stopped: results took too long (try again)."
+            )
 
 
 @app.command()
@@ -207,7 +225,8 @@ def login(site: str = typer.Argument(..., help="linkedin or naukri")) -> None:
             )
 
     try:
-        done = asyncio.run(log_in())
+        with _worker_lock(settings.data_dir):
+            done = asyncio.run(log_in())
     except ScreenError as error:
         typer.echo(f"Cannot show a browser: {error}", err=True)
         raise typer.Exit(code=1) from None

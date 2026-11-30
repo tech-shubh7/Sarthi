@@ -21,6 +21,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 from urllib.parse import urljoin, urlparse
+from weakref import WeakValueDictionary
 
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, Request, Route, async_playwright
 from playwright.async_api import Error as PlaywrightError
@@ -65,6 +66,7 @@ def _gone(response: PlaywrightResponse | None, url: str) -> None:
 
 
 PAGE_IDLE_S = 30 * 60  # a filled form waits this long for Submit; then it must be filled again
+MAX_OPEN_PREVIEWS = 6
 SUBMIT_WAIT_S = 20.0
 HAND_WAIT_S = 600.0  # finishing a form by hand (a CAPTCHA, then Submit): ten minutes
 NAV_TIMEOUT_MS = 45_000
@@ -143,7 +145,7 @@ def resume_route(fields: list[FormField], text: str) -> ResumeRoute:
 
 
 class ApplyEngine:
-    """One headless browser; one open page per job between fill and submit."""
+    """One browser retaining a bounded number of pages between fill and submit."""
 
     def __init__(  # noqa: PLR0913  (explicit dependencies)
         self,
@@ -175,7 +177,7 @@ class ApplyEngine:
         self._browser: Browser | None = None
         self._context: BrowserContext | None = None
         self._open: dict[str, _Open] = {}
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._busy = 0  # fills and submits under way
         self._submitting = 0  # submits under way (a visible window waits for these, never for fills)
         self._generation = 0  # one more each time a visible window takes the browser: older fills are void
@@ -185,6 +187,10 @@ class ApplyEngine:
 
     def _lock(self, job_id: str) -> asyncio.Lock:
         return self._locks.setdefault(job_id, asyncio.Lock())
+
+    def _page_in_use(self, job_id: str) -> bool:
+        lock = self._locks.get(job_id)
+        return lock is not None and lock.locked()
 
     @contextlib.asynccontextmanager
     async def _in_use(self, *, submitting: bool = False) -> AsyncIterator[None]:
@@ -349,15 +355,41 @@ class ApplyEngine:
     async def close_job(self, job_id: str) -> None:
         """Forget the job's open page (closing it)."""
         opened = self._open.pop(job_id, None)
-        if opened is not None and not opened.page.is_closed():
+        if opened is not None:
+            await self._close_page(opened.page)
+
+    @staticmethod
+    async def _close_page(page: Page) -> None:
+        if not page.is_closed():
             with contextlib.suppress(PlaywrightError):
-                await opened.page.close()
+                await page.close()
 
     async def close_idle(self) -> None:
-        """Close forms nobody approved in time."""
+        """Release closed and expired forms when nobody is using them."""
         now = time.monotonic()
-        for job_id in [j for j, o in self._open.items() if now - o.touched > PAGE_IDLE_S]:
-            await self.close_job(job_id)
+        for job_id, opened in list(self._open.items()):
+            if (
+                self._open.get(job_id) is opened
+                and not self._page_in_use(job_id)
+                and (opened.page.is_closed() or now - opened.touched >= PAGE_IDLE_S)
+            ):
+                await self.close_job(job_id)
+
+    async def _remember_preview(self, job_id: str, page: Page, adapter: Adapter, result: FillResult) -> None:
+        retired: _Open | None = None
+        if len(self._open) >= MAX_OPEN_PREVIEWS:
+            oldest = next((key for key in self._open if not self._page_in_use(key)), None)
+            if oldest is None:
+                await self._close_page(page)
+                raise EnginePausedError("all retained application previews are in use; the form will retry")
+            retired = self._open.pop(oldest)
+
+        result.code = new_code()
+        self._open[job_id] = _Open(
+            page, adapter, result.code, page.url, len(result.blanks) + len(result.failed)
+        )
+        if retired is not None:
+            await self._close_page(retired.page)
 
     async def aclose(self) -> None:
         """Close every page and the browser."""
@@ -378,7 +410,15 @@ class ApplyEngine:
     def can_submit(self, job_id: str, code: str) -> bool:
         """True when this exact fill is still open and ``code`` is its approval code."""
         opened = self._open.get(job_id)
-        return bool(opened and opened.code and secrets.compare_digest(opened.code, code.strip().upper()))
+        code = code.strip()
+        return bool(
+            opened
+            and opened.code
+            and not opened.page.is_closed()
+            and time.monotonic() - opened.touched < PAGE_IDLE_S
+            and code.isascii()
+            and secrets.compare_digest(opened.code, code.upper())
+        )
 
     async def _screenshot(
         self, page: Page, job_id: str, tag: str, adapter: Adapter | None = None
@@ -542,10 +582,7 @@ class ApplyEngine:
             resume_attached=walked.resume_attached,
         )
         result.screenshot = await self._screenshot(walked.page, job_id, "filled")
-        result.code = new_code()
-        self._open[job_id] = _Open(
-            walked.page, adapter, result.code, walked.page.url, len(result.blanks) + len(result.failed)
-        )
+        await self._remember_preview(job_id, walked.page, adapter, result)
         return result
 
     async def _fill_with(self, job_id: str, page: Page, adapter: Adapter, ctx: FormContext) -> FillResult:
@@ -576,10 +613,7 @@ class ApplyEngine:
             raise FillError("no application form was found on the page: apply on the site yourself")
         result.captcha = bool((await adapters.detect_captcha(page)).get("interactive"))
         result.screenshot = await self._screenshot(page, job_id, "filled", adapter)
-        result.code = new_code()
-        self._open[job_id] = _Open(
-            page, adapter, result.code, page.url, len(result.blanks) + len(result.failed)
-        )
+        await self._remember_preview(job_id, page, adapter, result)
         return result
 
     async def _fill_board(self, job_id: str, page: Page, url: str, ctx: FormContext) -> FillResult:
@@ -614,10 +648,7 @@ class ApplyEngine:
             ) from error
         result.captcha = bool((await adapters.detect_captcha(page)).get("interactive"))
         result.screenshot = await self._screenshot(page, job_id, "filled", adapter)
-        result.code = new_code()
-        self._open[job_id] = _Open(
-            page, adapter, result.code, page.url, len(result.blanks) + len(result.failed)
-        )
+        await self._remember_preview(job_id, page, adapter, result)
         return result
 
     async def _fill_one(
@@ -689,30 +720,36 @@ class ApplyEngine:
         Submitted when the site confirms or shows a thank-you page; needs_human when the window was closed or
         ``wait_s`` passed first. Sarthi presses nothing here.
         """
-        opened = self._open.get(job_id)
-        if opened is None:
-            return SubmitResult("expired", "The filled form is no longer open.")
-        page, adapter, form_url = opened.page, opened.adapter, opened.url
-        before = await adapters.body_text(page)
-        end = time.monotonic() + wait_s
-        while time.monotonic() < end:
-            if page.is_closed():
-                return SubmitResult("needs_human", "The window was closed before the form was sent.")
-            try:
-                if await adapters.confirmed(page, adapter):
-                    shot = await self._screenshot(page, job_id, "submitted")
-                    return SubmitResult("submitted", f"You sent it; confirmation seen at {page.url}", shot)
-                now = await adapters.body_text(page)
-                moved = page.url.split("#")[0] != form_url.split("#", maxsplit=1)[0]
-                if adapters.THANKS.search(now) and (
-                    moved or (not adapters.THANKS.search(before) and await adapters.form_gone(page, adapter))
-                ):
-                    shot = await self._screenshot(page, job_id, "submitted")
-                    return SubmitResult("submitted", f"You sent it; thank-you page seen at {page.url}", shot)
-            except PlaywrightError:
-                pass  # the page is navigating: look again in a moment
-            await asyncio.sleep(1.5)
-        return SubmitResult("needs_human", f"Not sent within {round(wait_s / 60)} minutes.")
+        async with self._lock(job_id):
+            opened = self._open.get(job_id)
+            if opened is None:
+                return SubmitResult("expired", "The filled form is no longer open.")
+            page, adapter, form_url = opened.page, opened.adapter, opened.url
+            before = await adapters.body_text(page)
+            end = time.monotonic() + wait_s
+            while time.monotonic() < end:
+                if page.is_closed():
+                    return SubmitResult("needs_human", "The window was closed before the form was sent.")
+                try:
+                    if await adapters.confirmed(page, adapter):
+                        shot = await self._screenshot(page, job_id, "submitted")
+                        return SubmitResult(
+                            "submitted", f"You sent it; confirmation seen at {page.url}", shot
+                        )
+                    now = await adapters.body_text(page)
+                    moved = page.url.split("#")[0] != form_url.split("#", maxsplit=1)[0]
+                    if adapters.THANKS.search(now) and (
+                        moved
+                        or (not adapters.THANKS.search(before) and await adapters.form_gone(page, adapter))
+                    ):
+                        shot = await self._screenshot(page, job_id, "submitted")
+                        return SubmitResult(
+                            "submitted", f"You sent it; thank-you page seen at {page.url}", shot
+                        )
+                except PlaywrightError:
+                    pass  # the page is navigating: look again in a moment
+                await asyncio.sleep(1.5)
+            return SubmitResult("needs_human", f"Not sent within {round(wait_s / 60)} minutes.")
 
     async def _outcome(  # noqa: PLR0911  (each way a submit can end)
         self, page: Page, adapter: Adapter, form_url: str, before: str = ""

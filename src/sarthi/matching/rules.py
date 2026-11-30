@@ -285,16 +285,19 @@ def _check_languages(job: JobPosting, profile: Profile, verdict: _Verdict) -> No
 
 
 def check_rules(
-    job: JobPosting, profile: Profile, *, match_experience: bool = True, now: datetime | None = None
+    job: JobPosting,
+    profile: Profile,
+    *,
+    match_experience: bool = True,
+    now: datetime | None = None,
+    first_seen_at: datetime | None = None,
 ) -> RulesResult:
     """Apply every hard rule to ``job``."""
     verdict = _Verdict()
-    if (
-        now is not None
-        and job.posted_at is not None
-        and job.posted_at < now - profile.preferences.max_job_age
-    ):
-        verdict.blockers.append(f"Published more than {profile.preferences.max_job_age_days} days ago")
+    date = job.posted_at or first_seen_at
+    if now is not None and date is not None and date < now - profile.preferences.max_job_age:
+        label = "Published" if job.posted_at is not None else "First seen"
+        verdict.blockers.append(f"{label} more than {profile.preferences.max_job_age_days} days ago")
     _check_exclusions(job, profile, verdict)
     _check_eligibility(job, profile, verdict)
     _check_languages(job, profile, verdict)

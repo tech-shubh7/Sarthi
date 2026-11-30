@@ -85,7 +85,8 @@ class Matcher:
             job = job.model_copy(update={"description": full_text})
 
         thresholds = self._learned() if self._learned is not None else self.thresholds
-        result = await evaluate(job, profile, self._clock(), thresholds, self.ai)
+        first_seen = self.jobs.first_seen_at(task.key) if job.posted_at is None else None
+        result = await evaluate(job, profile, self._clock(), thresholds, self.ai, first_seen_at=first_seen)
         current = self._load_profile()
         if current is None or current.version != profile.version:
             raise DeferError(WAIT_FOR_PROFILE_S if current is None else 0)

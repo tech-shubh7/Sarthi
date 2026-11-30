@@ -15,7 +15,7 @@ from sarthi.db.jobs import JobStore
 from sarthi.db.tasks import TaskRecord
 from sarthi.jobs.models import JobPosting
 from sarthi.queue import names
-from sarthi.queue.tasks import MAX_ATTEMPTS, Priority, RetryableError, TaskQueue
+from sarthi.queue.tasks import MAX_ATTEMPTS, RetryableError, TaskQueue
 from sarthi.sources.fulltext import Fetcher
 
 log = logging.getLogger(__name__)
@@ -30,7 +30,7 @@ class TextFiller:
         queue: TaskQueue,
         fetcher: Fetcher,
         *,
-        should_fetch: Callable[[JobPosting], bool] = lambda job: True,
+        should_fetch: Callable[[str, JobPosting], bool] = lambda job_id, job: True,
     ) -> None:
         """Read jobs from ``jobs``, pages with ``fetcher``; queue matching on ``queue``."""
         self.jobs = jobs
@@ -43,9 +43,9 @@ class TextFiller:
         job = self.jobs.get(task.key)
         if job is None:
             return
-        if not self._should_fetch(job):
+        if not self._should_fetch(task.key, job):
             # The saved data already proves the job cannot fit. Keep the rejection reason via matching.
-            self.queue.enqueue(names.MATCH, task.key)
+            self.queue.enqueue(names.MATCH, task.key, priority=task.priority)
             return
         try:
             page = await self.fetcher.fetch(str(job.url))
@@ -57,7 +57,7 @@ class TextFiller:
             self.jobs.set_full_text(task.key, page.text)
         elif page is not None:
             log.debug("%s: page not used (%s)", task.key, page.note or "no longer text than before")
-        self.queue.enqueue(names.MATCH, task.key, priority=Priority.ALERT)
+        self.queue.enqueue(names.MATCH, task.key, priority=task.priority)
 
     async def aclose(self) -> None:
         """Close the page fetcher."""

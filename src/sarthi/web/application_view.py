@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
+from math import ceil
 
+from sarthi.clock import from_iso
 from sarthi.db.application_dashboard import ApplicationItem, ApplicationSort, ApplicationView
 from sarthi.db.inbox import InboxCounts
 
@@ -64,7 +67,7 @@ PAGES: tuple[ApplicationPage, ...] = (
     ),
     ApplicationPage(
         "in-progress", ApplicationView.QUEUED, "In progress",
-        "Sarthi is writing documents, reading or filling these forms. Nothing to do.", False,
+        "Sarthi prepares these applications and retries automatically when work is delayed.", False,
         "Documents or forms being prepared", "Nothing is being worked on right now.",
     ),
     ApplicationPage(
@@ -109,6 +112,21 @@ def application_sort(value: str) -> ApplicationSort:
         return ApplicationSort(value)
     except ValueError:
         return ApplicationSort.NEWEST
+
+
+def retry_label(iso: str, now: datetime) -> str:
+    """Show the time until the queue makes this task eligible for another attempt."""
+    try:
+        seconds = (from_iso(iso) - now).total_seconds()
+    except ValueError:
+        return ""
+    if seconds <= 0:
+        return "Ready to retry"
+    hours, minutes = divmod(ceil(seconds / 60), 60)
+    duration = f"{hours} h" if hours else ""
+    if minutes:
+        duration = f"{duration} {minutes} min".strip()
+    return f"Retry in {duration}"
 
 
 def page_for(name: str) -> ApplicationPage | None:

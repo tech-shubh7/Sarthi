@@ -170,6 +170,38 @@ def test_in_progress_separates_processing_from_waiting(
         assert re.search(rf'id="job-{job_id}">(?:(?!</tr>).)*>{label}</span>', page, re.S)
 
 
+@pytest.mark.parametrize(
+    ("note", "label"),
+    [
+        ({"ai_wait_reason": "budget"}, "Waiting for AI spending limit"),
+        ({"ai_wait_reason": "provider"}, "Waiting for AI provider"),
+        ({"ai_waiting_since": "2026-11-20T08:00:00.000000Z"}, "Waiting for AI provider"),
+    ],
+)
+def test_in_progress_explains_ai_waits_and_when_to_retry(
+    client: TestClient,
+    job_store: JobStore,
+    task_store: TaskStore,
+    clock: FakeClock,
+    note: dict[str, str],
+    label: str,
+) -> None:
+    job = job_store.save(make_job(url="https://jobs.example/ai-wait", title="Waiting role")).job_id
+    queued = job_store.save(make_job(url="https://jobs.example/other", title="Other role")).job_id
+    task_store.enqueue("documents", job, {"apply": True})
+    task = task_store.claim()
+    assert task is not None and task.key == job
+    when = to_iso(clock() + timedelta(hours=2, minutes=12))
+    task_store.defer(task.id, when, {"apply": True, **note})
+    task_store.enqueue("documents", queued, {"apply": True}, run_after=when)
+
+    page = client.get("/applications/in-progress").text
+    assert f">{label}</span>" in page
+    assert page.count(f'datetime="{when}">Retry in 2 h 12 min</time>') == 1
+    clock.advance(timedelta(hours=2, minutes=13).total_seconds())
+    assert "Ready to retry" in client.get("/applications/in-progress").text
+
+
 def test_login_needed_groups_jobs_by_site_with_a_login_each(
     client: TestClient, actions: FakeActions, blocked: dict[str, list[str]]
 ) -> None:

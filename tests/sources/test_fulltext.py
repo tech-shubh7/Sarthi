@@ -10,10 +10,10 @@ from sarthi.db.jobs import JobStore
 from sarthi.db.tasks import TaskRecord
 from sarthi.jobs import net
 from sarthi.queue import names
-from sarthi.queue.tasks import MAX_ATTEMPTS, RetryableError, TaskQueue
+from sarthi.queue.tasks import MAX_ATTEMPTS, Priority, RetryableError, TaskQueue
 from sarthi.sources import fulltext
 from sarthi.sources.fill import TextFiller
-from sarthi.sources.fulltext import Fetcher
+from sarthi.sources.fulltext import Fetcher, Page
 from sarthi.sources.structured import description_text, find_job_posting
 from tests.matching.conftest import make_job
 
@@ -301,8 +301,23 @@ async def test_impossible_jobs_are_matched_for_a_reason_without_fetching(
 ) -> None:
     job = job_store.save(make_job(description="Excerpt", description_complete=False)).job_id
     fetcher = FakeFetcher(AssertionError("an impossible job should not be fetched"))
-    filler = TextFiller(job_store, queue, fetcher, should_fetch=lambda posting: False)  # type: ignore[arg-type]
+    filler = TextFiller(job_store, queue, fetcher, should_fetch=lambda job_id, posting: False)  # type: ignore[arg-type]
     await filler.handle(TaskRecord(1, names.FILL_TEXT, job, {}, 1))
     match = queue.claim([names.MATCH])
     assert match is not None and match.key == job
     assert job_store.full_text(job) == "Excerpt"
+
+
+async def test_a_fresh_posting_keeps_its_priority_after_its_page_is_read(
+    job_store: JobStore, queue: TaskQueue
+) -> None:
+    job = job_store.save(make_job(description="Excerpt", description_complete=False)).job_id
+    fetcher = FakeFetcher(Page("https://example.com", None, "The full posting.", None))
+    filler = TextFiller(job_store, queue, fetcher)  # type: ignore[arg-type]
+    queue.enqueue(names.MATCH, "old-backlog")
+    queue.enqueue(names.FILL_TEXT, job, priority=Priority.FRESH_JOB)
+    task = queue.claim([names.FILL_TEXT])
+    assert task is not None
+    await filler.handle(task)
+    match = queue.claim([names.MATCH])
+    assert match is not None and match.key == job

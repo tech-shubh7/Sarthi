@@ -247,11 +247,12 @@ All of these are searched for **your** job titles and countries. You do not have
 |---|---|
 | **LinkedIn, Indeed** | Every country. Searched every hour |
 | **Country boards** | Naukri (India), Bayt (Gulf and Middle East), Bdjobs (Bangladesh) and HelloWork (France). Added automatically for your country |
-| **Freehire** | One search over ~430 job sites and hiring systems: SEEK, Reed, USAJOBS, Workday, Oracle, SuccessFactors, national job portals and more |
-| **Company career pages** | A daily snapshot of ~8 million open jobs at ~192,000 companies, from [ATS-Scrapers](https://github.com/kalil0321/ats-scrapers). It covers Greenhouse, Lever, Ashby, Workday, SmartRecruiters and 90 more hiring systems. Sarthi reads it again each time it changes, about once a day |
+| **Freehire** | One search across hundreds of job sites and hiring systems. To focus on specific boards, set `SARTHI_FREEHIRE_SOURCES=["hirist","instahyre","cutshort","wellfound"]` in `.env`. The default searches the whole catalog. |
+| **Company career pages** | A daily snapshot of ~8 million open jobs at ~192,000 companies, from [ATS-Scrapers](https://github.com/kalil0321/ats-scrapers). The snapshot covers Greenhouse, Lever, Ashby, Workday, SmartRecruiters and other hiring systems, plus boards such as Wellfound. Sarthi reads it again each time it changes, about once a day |
 | **Free feeds** | Remotive, RemoteOK, We Work Remotely, Himalayas, Jobicy, Arbeitnow, Working Nomads, Hacker News "Who is hiring" |
 | **Adzuna, Jooble** | Large job aggregators, once you add their free keys to `.env` |
-| **Companies you name** | `SARTHI_WATCH_COMPANIES=["greenhouse/razorpay"]` checks those boards every 30 minutes |
+| **Jobgether** | Public remote-job search. Set `SARTHI_JOBGETHER=true` in `.env`. Results link to the Jobgether listing. |
+| **Companies you name** | Set `SARTHI_WATCH_COMPANIES` to a list of public ATS careers URLs or entries such as `"greenhouse/razorpay"`. Sarthi checks those boards every 30 minutes. |
 
 When the same job appears on several sites, Sarthi merges it into one. The dashboard's **Sources** page
 shows each source's health and how many jobs it brought.

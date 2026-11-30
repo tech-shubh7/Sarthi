@@ -477,6 +477,16 @@ def freehire(pages: dict[str, list[dict[str, Any]]], meta: dict[str, Any] | None
     return transport(handle), seen
 
 
+async def test_freehire_can_focus_on_known_marketplaces() -> None:
+    mock, seen = freehire({"Dev": [freehire_job(1, source="hirist")]})
+    source = FreehireSource(
+        sources=[" Hirist ", "", "instahyre", "hirist", "cutshort", "wellfound"], transport=mock
+    )
+    (job,) = await source.fetch(SearchQuery(roles=("Dev",)))
+    assert seen[0].url.params["source"] == "hirist,instahyre,cutshort,wellfound"
+    assert job.source == "freehire"
+
+
 async def test_freehire_searches_each_role_with_the_users_filters() -> None:
     mock, seen = freehire(
         {
@@ -494,6 +504,7 @@ async def test_freehire_searches_each_role_with_the_users_filters() -> None:
     assert job.remote_countries == {"IN"}
     assert job.seniority is Seniority.SENIOR
     params = seen[0].url.params
+    assert "source" not in params
     assert (params["countries"], params["work_mode"], params["open_within_days"]) == ("in", "remote", "3")
 
 
