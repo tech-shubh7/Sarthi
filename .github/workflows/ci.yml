@@ -28,7 +28,7 @@ jobs:
       - name: Install the browser screen dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb x11vnc websockify
+          sudo apt-get install -y --no-install-recommends xvfb x11vnc novnc websockify
       - name: Tests
         run: uv run pytest
       - name: Dependency vulnerabilities
