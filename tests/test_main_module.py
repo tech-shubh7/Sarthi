@@ -4,6 +4,7 @@ import runpy
 import sys
 
 import pytest
+from rich.text import Text
 
 
 def test_python_m_sarthi_runs_the_cli(
@@ -13,5 +14,5 @@ def test_python_m_sarthi_runs_the_cli(
     with pytest.raises(SystemExit) as done:
         runpy.run_module("sarthi", run_name="__main__")
     assert done.value.code == 0
-    out = capsys.readouterr().out
+    out = Text.from_ansi(capsys.readouterr().out).plain
     assert "Usage: sarthi" in out and "run" in out

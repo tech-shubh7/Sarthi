@@ -23,6 +23,8 @@ jobs:
         run: uv run mypy src
       - name: Architecture rules
         run: uv run lint-imports
+      - name: Install Chromium for browser and PDF tests
+        run: uv run playwright install --with-deps chromium
       - name: Tests
         run: uv run pytest
       - name: Dependency vulnerabilities
