@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 
 from sarthi.clock import Clock, from_iso, to_iso, utcnow
 from sarthi.db.connection import transaction
-from sarthi.jobs.dedupe import job_id_for_url, normalise_url, role_key
+from sarthi.jobs.dedupe import job_id_for_url, norm, normalise_url, requisition_identity, role_key
 from sarthi.jobs.models import JobPosting
 
 FULL_TEXT_MAX_CHARS = 12_000
@@ -55,14 +55,24 @@ class JobStore:
             raise ValueError(f"job URL is not a usable http(s) link: {posting.url}")
         now = to_iso(self._clock())
         key = role_key(posting.company, posting.title)
+        identities = tuple(
+            dict.fromkeys(
+                identity
+                for url in (canonical, str(posting.apply_url or ""))
+                if (identity := requisition_identity(url)) is not None
+            )
+        )
 
         with transaction(self._conn) as c:
             seen = c.execute("SELECT job_id FROM job_source WHERE canonical_url = ?", (canonical,)).fetchone()
             if seen is not None:
                 self._touch(c, seen["job_id"], canonical, now)
+                self._remember_identities(c, identities, seen["job_id"])
                 return SaveResult(seen["job_id"], is_new=False)
 
-            repost_of = self._find_repost(c, key, posting.country_codes) if key else None
+            repost_of = self._find_identity(c, identities, posting)
+            if repost_of is None and key:
+                repost_of = self._find_repost(c, key, posting.country_codes)
             if repost_of is not None:
                 c.execute(
                     "INSERT INTO job_source (job_id, source, canonical_url, first_seen_at, last_seen_at) "
@@ -70,6 +80,7 @@ class JobStore:
                     (repost_of, posting.source, canonical, now, now),
                 )
                 c.execute("UPDATE job SET last_seen_at = ? WHERE id = ?", (now, repost_of))
+                self._remember_identities(c, identities, repost_of)
                 return SaveResult(repost_of, is_new=False)
 
             job_id = job_id_for_url(canonical)
@@ -103,6 +114,7 @@ class JobStore:
                     "INSERT INTO job_text (job_id, text_zlib) VALUES (?, ?)",
                     (job_id, zlib.compress(text.encode("utf-8"))),
                 )
+            self._remember_identities(c, identities, job_id)
             return SaveResult(job_id, is_new=True)
 
     def get(self, job_id: str) -> JobPosting | None:
@@ -173,22 +185,30 @@ class JobStore:
         with transaction(self._conn) as c:
             c.execute("UPDATE job SET posting = ? WHERE id = ?", (updated.model_dump_json(), job_id))
 
-    def set_full_text(self, job_id: str, text: str) -> None:
-        """Keep ``text`` as the job's complete description (read from its own page after it was saved)."""
+    def set_full_text(self, job_id: str, text: str, *, posted_at: datetime | None = None) -> None:
+        """Save employer-page evidence while retaining any earlier known publication date."""
         cut = text[:FULL_TEXT_MAX_CHARS]
-        if not cut:
+        if not (cut or posted_at is not None):
             return
         with transaction(self._conn) as c:
-            c.execute(
-                "UPDATE job SET posting = json_set(posting, '$.description_complete', json('true'))"
-                " WHERE id = ?",
-                (job_id,),
-            )
-            c.execute(
-                "INSERT INTO job_text (job_id, text_zlib) VALUES (?, ?) "
-                "ON CONFLICT (job_id) DO UPDATE SET text_zlib = excluded.text_zlib",
-                (job_id, zlib.compress(cut.encode("utf-8"))),
-            )
+            if posted_at is not None:
+                stamp = to_iso(posted_at)
+                c.execute(
+                    "UPDATE job SET posted_at = ?, posting = json_set(posting, '$.posted_at', ?)"
+                    " WHERE id = ? AND (posted_at IS NULL OR posted_at > ?)",
+                    (stamp, stamp, job_id, stamp),
+                )
+            if cut:
+                c.execute(
+                    "UPDATE job SET posting = json_set(posting, '$.description_complete', json('true'))"
+                    " WHERE id = ?",
+                    (job_id,),
+                )
+                c.execute(
+                    "INSERT INTO job_text (job_id, text_zlib) VALUES (?, ?) "
+                    "ON CONFLICT (job_id) DO UPDATE SET text_zlib = excluded.text_zlib",
+                    (job_id, zlib.compress(cut.encode("utf-8"))),
+                )
 
     def sources(self, job_id: str) -> list[str]:
         """Canonical links this job was seen at, first sighting first."""
@@ -205,6 +225,29 @@ class JobStore:
     def _touch(self, c: sqlite3.Connection, job_id: str, canonical: str, now: str) -> None:
         c.execute("UPDATE job_source SET last_seen_at = ? WHERE canonical_url = ?", (now, canonical))
         c.execute("UPDATE job SET last_seen_at = ? WHERE id = ?", (now, job_id))
+
+    @staticmethod
+    def _remember_identities(c: sqlite3.Connection, identities: tuple[str, ...], job_id: str) -> None:
+        c.executemany(
+            "INSERT OR IGNORE INTO job_identity(identity, job_id) VALUES (?, ?)",
+            ((identity, job_id) for identity in identities),
+        )
+
+    @staticmethod
+    def _find_identity(c: sqlite3.Connection, identities: tuple[str, ...], posting: JobPosting) -> str | None:
+        for identity in identities:
+            row = c.execute("SELECT job_id FROM job_identity WHERE identity = ?", (identity,)).fetchone()
+            if row is not None:
+                return str(row["job_id"])
+        if posting.source_job_id is None:
+            return None
+        matches = c.execute(
+            "SELECT id, company FROM job WHERE source = ? AND json_extract(posting, '$.source_job_id') = ?"
+            " ORDER BY first_seen_at, id",
+            (posting.source, posting.source_job_id),
+        )
+        company = norm(posting.company)
+        return next((str(row["id"]) for row in matches if company and norm(row["company"]) == company), None)
 
     def _find_repost(self, c: sqlite3.Connection, key: str, countries: frozenset[str]) -> str | None:
         """A recent job with the same company + role whose countries overlap (or either is unknown)."""

@@ -6,6 +6,7 @@ import pytest
 
 from sarthi.ai.scoring import AiScore, MatchAnswers, MustHave, combine
 from sarthi.apply.adapters import APPLIED_NOW
+from sarthi.clock import local_day_start
 from sarthi.jobs.geo import detect_terms
 from sarthi.jobs.models import JobPosting
 from sarthi.jobs.requirements import min_years_in_title, min_years_required, restore_ranges
@@ -239,3 +240,14 @@ async def test_matching_uses_each_profiles_age_pay_range_and_experience(
         description=f"Requires 2 years of work experience.\n{salary}\n" + "Build APIs in Python. " * 30,
     )
     assert (await evaluate(job, profile, NOW, ai=SaysPerfect())).decision is expected
+
+
+@pytest.mark.parametrize("age, expected", [(None, False), (-1, False), (0, True), (1, False)])
+def test_today_requires_a_publication_date_inside_the_local_day(age: int | None, expected: bool) -> None:
+    start = local_day_start(NOW)
+    now = start + timedelta(hours=1)
+    dates = {-1: start - timedelta(seconds=1), 0: start, 1: now + timedelta(seconds=1)}
+    job = make_job(posted_at=dates.get(age) if age is not None else None)
+    profile = make_profile(max_job_age_days=0)
+    rules = check_rules(job, profile, now=now, first_seen_at=now)
+    assert rules.eligible is expected

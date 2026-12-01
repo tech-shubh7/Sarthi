@@ -164,7 +164,6 @@ def jooble_posting(item: dict[str, Any], country: str | None) -> JobPosting | No
             "salary": jooble_salary(str(item.get("salary") or ""), country),
             "description": web.plain_text(str(item.get("snippet") or "")),
             "description_complete": False,
-            "posted_at": web.parse_time(item.get("updated")),
         }
     )
 

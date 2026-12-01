@@ -75,6 +75,10 @@ def to_posting(job: AtsJob) -> JobPosting:
     countries = {loc.country_iso for loc in job.locations or () if loc.country_iso}
     if job.country_iso:
         countries.add(job.country_iso)
+    published = job.posted_at
+    if str(job.ats_type) == "greenhouse" and published == job.source_updated_at:
+        # A Greenhouse update can be substituted for first publication by ATS-Scrapers.
+        published = None
     data: dict[str, Any] = {
         "source": str(job.ats_type),
         "source_job_id": job.ats_id,
@@ -88,7 +92,7 @@ def to_posting(job: AtsJob) -> JobPosting:
         "employment_type": _EMPLOYMENT.get(job.employment_type or "", EmploymentType.UNKNOWN),
         "salary": _salary(job),
         "description": job.description or "",
-        "posted_at": job.posted_at,
+        "posted_at": published,
     }
     return JobPosting.model_validate(data)
 

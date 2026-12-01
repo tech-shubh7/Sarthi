@@ -90,3 +90,39 @@ def test_full_text_is_kept_compressed_and_capped(job_store: JobStore) -> None:
         make(url="https://boards.greenhouse.io/razorpay/jobs/99", title="Other", description="")
     )
     assert job_store.full_text(without.job_id) == ""
+
+
+def test_cross_board_links_to_the_same_ats_posting_are_one_job(job_store: JobStore) -> None:
+    first = job_store.save(make())
+    alias = job_store.save(
+        make(
+            source="freehire",
+            title="Backend Developer",
+            url="https://freehire.me/go/abc",
+            apply_url="https://company.example/careers?gh_jid=1&utm_source=feed",
+        )
+    )
+    assert first.is_new and not alias.is_new
+    assert first.job_id == alias.job_id and job_store.count() == 1
+
+
+def test_source_identifier_survives_title_and_link_changes_within_a_company(job_store: JobStore) -> None:
+    first = job_store.save(make(source="board", source_job_id="42", url="https://board.example/j/one"))
+    edited = job_store.save(
+        make(
+            source="board",
+            source_job_id="42",
+            url="https://board.example/j/two",
+            title="Engineer II",
+        )
+    )
+    separate = job_store.save(
+        make(
+            source="board",
+            source_job_id="42",
+            url="https://board.example/j/three",
+            company="Other company",
+        )
+    )
+    assert edited.job_id == first.job_id and not edited.is_new
+    assert separate.is_new and separate.job_id != first.job_id

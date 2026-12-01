@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime
+from datetime import date
 from typing import Any
 
 import pandas as pd
@@ -34,7 +34,8 @@ def row(**overrides: Any) -> dict[str, Any]:
 def test_converts_a_real_shaped_linkedin_row() -> None:
     posting = to_posting(row())
     assert (posting.source, posting.source_job_id, posting.company) == ("linkedin", "li-1", "Netwrix")
-    assert posting.posted_at == datetime(2026, 11, 19, tzinfo=UTC)
+    assert posting.posted_at is not None
+    assert posting.posted_at.astimezone().date() == date(2026, 11, 19)
     assert posting.apply_url is None
     assert posting.salary is None
     assert posting.remote_type is RemoteType.UNKNOWN

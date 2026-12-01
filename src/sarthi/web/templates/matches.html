@@ -4,7 +4,7 @@
 {% block main %}
 <header class="page-head">
   <div>
-    <p class="eyebrow">Last {{ days }} days</p>
+    <p class="eyebrow">{% if days == 0 %}Published today{% else %}Last {{ days }} days{% endif %}</p>
     <h1>Matches</h1>
     <p class="lede">Jobs that fit your profile, best first. Answer them here or in Telegram: both stay in step.</p>
   </div>
@@ -74,6 +74,6 @@
 {% elif q %}
 {{ empty('Nothing matches "' ~ q ~ '"', 'Try a shorter word, or another tab.') }}
 {% else %}
-{{ empty('No matches in the last ' ~ days ~ ' days', 'Sarthi keeps looking. Strong matches also arrive in Telegram the moment they are found.') }}
+{{ empty('No matches published today' if days == 0 else 'No matches in the last ' ~ days ~ ' days', 'Sarthi keeps looking. Strong matches also arrive in Telegram the moment they are found.') }}
 {% endif %}
 {% endblock %}

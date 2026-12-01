@@ -192,6 +192,14 @@ MIGRATIONS: tuple[str, ...] = (
     ) STRICT;
     CREATE INDEX notice_at ON notice (at);
     """,
+    """
+    CREATE TABLE job_identity (
+        identity TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL REFERENCES job(id) ON DELETE CASCADE
+    );
+    CREATE INDEX job_source_ref ON job (source, json_extract(posting, '$.source_job_id'))
+        WHERE json_extract(posting, '$.source_job_id') IS NOT NULL;
+    """,
 )
 
 

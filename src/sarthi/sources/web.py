@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import html
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 from email.utils import parsedate_to_datetime
 from typing import Any
 
@@ -111,6 +111,17 @@ def plain_text(raw: str | None, limit: int = TEXT_CHARS) -> str:
     text = _CONTROL.sub("", fix_mojibake(text))
     lines = [_SPACES.sub(" ", line).strip()[:LINE_CHARS] for line in text.split("\n")]
     return "\n".join(line for line in lines if line)[:limit]
+
+
+def publication_time(value: Any) -> datetime | None:
+    """Keep a date-only publication in its stated calendar day on the running machine."""
+    day = value if isinstance(value, date) and not isinstance(value, datetime) else None
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value.strip()):
+        try:
+            day = date.fromisoformat(value.strip())
+        except ValueError:
+            return None
+    return datetime.combine(day, time.min).astimezone(UTC) if day is not None else parse_time(value)
 
 
 def parse_time(value: Any) -> datetime | None:

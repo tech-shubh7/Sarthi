@@ -10,6 +10,9 @@ import html as html_lib
 import json
 import re
 from typing import Any
+from urllib.parse import urljoin
+
+from sarthi.jobs.dedupe import normalise_url
 
 _LD_JSON = re.compile(r"<script[^>]+application/ld\+json[^>]*>(.*?)</script>", re.IGNORECASE | re.DOTALL)
 MAX_DESCRIPTION = 20_000
@@ -39,23 +42,51 @@ def _load(block: str) -> Any:
         return None
 
 
-def find_job_posting(html: str) -> dict[str, Any] | None:
-    """The first JobPosting object in the page, or None. Long descriptions are trimmed."""
+def find_job_posting(html: str, url: str = "") -> dict[str, Any] | None:
+    """Read the listing's schema, requiring its own link to disambiguate multiple postings."""
+    candidates: list[dict[str, Any]] = []
     for block in _LD_JSON.findall(html):
         data = _load(block) or _load(html_lib.unescape(block))  # some sites escape the block
-        for item in _items(data):
-            if _is_job_posting(item):
-                if isinstance(item.get("description"), str):
-                    item["description"] = item["description"][:MAX_DESCRIPTION]
-                return dict(item)
-    return None
+        candidates.extend(item for item in _items(data) if _is_job_posting(item))
+    if not candidates:
+        return None
+    if len(candidates) > 1 and url:
+        canonical = normalise_url(url)
+        candidates = [
+            item
+            for item in candidates
+            if isinstance(item.get("url"), str) and normalise_url(urljoin(url, item["url"])) == canonical
+        ]
+        if len(candidates) != 1:
+            return None
+    found = dict(candidates[0])
+    if isinstance(found.get("description"), str):
+        found["description"] = found["description"][:MAX_DESCRIPTION]
+    return found
+
+
+def _plain(raw: object) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    text = _TAG.sub(" ", _BLOCK.sub("\n", html_lib.unescape(raw[:MAX_DESCRIPTION])))
+    lines = (" ".join(line.split()) for line in html_lib.unescape(text).splitlines())
+    return "\n".join(line for line in lines if line)
 
 
 def description_text(posting: dict[str, Any]) -> str | None:
-    """The JobPosting description as plain text (HTML removed), or None."""
-    raw = posting.get("description")
-    if not isinstance(raw, str) or not raw.strip():
+    """The employer's description and any separate requirements supplied in the job schema."""
+    description = _plain(posting.get("description"))
+    if not description:
         return None
-    text = _TAG.sub(" ", _BLOCK.sub("\n", html_lib.unescape(raw)))
-    lines = (" ".join(line.split()) for line in html_lib.unescape(text).splitlines())
-    return "\n".join(line for line in lines if line) or None
+    parts = [description]
+    for field, label in (
+        ("qualifications", "Qualifications"),
+        ("experienceRequirements", "Experience required"),
+        ("educationRequirements", "Education required"),
+        ("skills", "Skills"),
+        ("responsibilities", "Responsibilities"),
+    ):
+        text = _plain(posting.get(field))
+        if text and text.casefold() not in description.casefold():
+            parts.append(f"{label}: {text}")
+    return "\n\n".join(parts)

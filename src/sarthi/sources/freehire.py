@@ -82,7 +82,7 @@ def to_posting(job: dict[str, Any]) -> JobPosting:
         "description": _years_line(enrichment) + web.plain_text(job.get("description")),
         # Cut at ~1,000 characters, before the requirements: the job's own page is read before matching.
         "description_complete": False,
-        "posted_at": web.parse_time(job.get("posted_at") or job.get("created_at")),
+        "posted_at": web.publication_time(job.get("posted_at")),
     }
     return JobPosting.model_validate(data)
 

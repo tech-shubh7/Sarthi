@@ -7,7 +7,7 @@ strings. Code takes a ``Clock`` instead of calling ``datetime.now`` so tests can
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
 
 Clock = Callable[[], datetime]
 
@@ -15,6 +15,11 @@ Clock = Callable[[], datetime]
 def utcnow() -> datetime:
     """The current time, timezone-aware, in UTC."""
     return datetime.now(UTC)
+
+
+def local_day_start(moment: datetime) -> datetime:
+    """The start of the current local day, using the offset in force at midnight."""
+    return datetime.combine(moment.astimezone().date(), time.min).astimezone(UTC)
 
 
 def to_iso(moment: datetime) -> str:

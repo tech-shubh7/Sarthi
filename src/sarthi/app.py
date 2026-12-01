@@ -151,7 +151,7 @@ class WebActions:
     def save_profile(self, profile: Profile) -> int:
         """Save it and queue recent jobs to be matched again (as a Telegram setup save does)."""
         save_profile(self._path, profile)
-        recent = self._app.bot.jobs.ids_recent_since(self._app.clock() - profile.preferences.max_job_age)
+        recent = self._app.bot.jobs.ids_recent_since(profile.preferences.job_cutoff(self._app.clock()))
         for job_id in recent:
             self._app.queue.enqueue(names.MATCH, job_id, priority=Priority.BACKGROUND)
         return len(recent)
@@ -200,7 +200,7 @@ class WebActions:
         if profile is None or line is None:
             return MatchBatch()
         candidates = bot.matches.auto_apply_candidates(
-            match_version(profile), self._app.clock() - profile.preferences.max_job_age, line
+            match_version(profile), profile.preferences.job_cutoff(self._app.clock()), line
         )
         scheduled = manual = 0
         for job_id in candidates:
@@ -538,8 +538,10 @@ class App:
         if chats.get_state(MATCH_LOGIC_KEY) == LOGIC_VERSION:
             return 0
         profile = self.sources.profile()
-        age = profile.preferences.max_job_age if profile else timedelta(days=DEFAULT_JOB_AGE_DAYS)
-        cutoff = self.clock() - age
+        now = self.clock()
+        cutoff = (
+            profile.preferences.job_cutoff(now) if profile else now - timedelta(days=DEFAULT_JOB_AGE_DAYS)
+        )
         ids = jobs.ids_recent_since(cutoff)
         for job_id in ids:
             self.queue.enqueue(self._rematch_task(job_id), job_id, priority=Priority.NORMAL)
@@ -1081,8 +1083,8 @@ def build(settings: Settings, clock: Clock = utcnow) -> App:  # noqa: PLR0915 (a
 
     def match_since() -> datetime:
         current = profile()
-        age = current.preferences.max_job_age if current else timedelta(days=DEFAULT_JOB_AGE_DAYS)
-        return clock() - age
+        now = clock()
+        return current.preferences.job_cutoff(now) if current else now - timedelta(days=DEFAULT_JOB_AGE_DAYS)
 
     bot = TelegramBot(
         api,
@@ -1146,11 +1148,11 @@ def build(settings: Settings, clock: Clock = utcnow) -> App:  # noqa: PLR0915 (a
         if current is None:
             return True
         now = clock()
-        if not jobs.is_recent(job_id, now - current.preferences.max_job_age):
+        if not jobs.is_recent(job_id, current.preferences.job_cutoff(now)):
             return False
-        # A complete posting can resolve an ambiguous grade, so preflight only checks listing facts.
+        # Publication and experience may be established by the employer page.
         return check_rules(
-            job.model_copy(update={"description": ""}), current, match_experience=False, now=now
+            job.model_copy(update={"description": ""}), current, match_experience=False
         ).eligible
 
     filler = TextFiller(jobs, queue, Fetcher(render_js=settings.fill_render_js), should_fetch=should_fetch)
@@ -1179,7 +1181,7 @@ def build(settings: Settings, clock: Clock = utcnow) -> App:  # noqa: PLR0915 (a
         if job is None:
             return "The listing is unavailable. Review it before applying."
         now = clock()
-        if job.posted_at is None and not jobs.is_recent(job_id, now - current.preferences.max_job_age):
+        if job.posted_at is None and not jobs.is_recent(job_id, current.preferences.job_cutoff(now)):
             return "This listing has no publication date and was first seen outside your job age window."
         if text := jobs.full_text(job_id):
             job = job.model_copy(update={"description": text})

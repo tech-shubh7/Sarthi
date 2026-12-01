@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 MATCH_TASK = names.MATCH
 DOWN_AFTER = 3  # temporary failures in a row before the user is told (checks back off: hours, not minutes)
 MAX_NOTICE_ERROR = 200
+MIN_DESCRIPTION_CHARS = 300
 
 
 def _was_reported(state: SourceState) -> bool:
@@ -82,12 +83,25 @@ class Ingestor:
 
         new = queued = 0
         for posting in postings:
+            if (
+                query.published_since is not None
+                and posting.posted_at is not None
+                and posting.posted_at < query.published_since
+            ):
+                continue
+            if query.published_since is not None and not self.fill_text and posting.posted_at is None:
+                continue
             job_id = self._store(source.name, posting)
             if job_id is None:
                 continue
             new += 1
             if queue_new:
-                task = names.FILL_TEXT if self.fill_text and not posting.description_complete else MATCH_TASK
+                verify = query.published_since is not None and posting.posted_at is None
+                incomplete = (
+                    not posting.description_complete
+                    or len(posting.description.strip()) < MIN_DESCRIPTION_CHARS
+                )
+                task = names.FILL_TEXT if self.fill_text and (verify or incomplete) else MATCH_TASK
                 self.queue.enqueue(task, job_id, priority=Priority.FRESH_JOB)
                 queued += 1
 

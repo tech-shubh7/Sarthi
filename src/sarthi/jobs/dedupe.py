@@ -80,3 +80,25 @@ def role_key(company: str | None, role: str | None) -> str | None:
     if not company_key or not role_text:
         return None
     return f"{company_key}|{role_text}"
+
+
+_POSTING_ID = re.compile(r"/jobs/(\d+)(?:/apply)?/?$")
+_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+_GREENHOUSE = frozenset({"boards.greenhouse.io", "job-boards.greenhouse.io"})
+_UUID_BOARDS = {"jobs.lever.co": "lever", "jobs.ashbyhq.com": "ashby"}
+
+
+def requisition_identity(url: str) -> str | None:
+    """Return a job-specific ATS identity across supported public detail and apply URLs."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if host in _GREENHOUSE and (found := _POSTING_ID.search(parts.path)):
+        return "greenhouse:" + found[1]
+    if host in _UUID_BOARDS:
+        company, _, job = parts.path.strip("/").removesuffix("/apply").partition("/")
+        if company and _UUID.fullmatch(job):
+            return f"{_UUID_BOARDS[host]}:{company.casefold()}:{job.lower()}"
+    for name, value in parse_qsl(parts.query):
+        if name == "gh_jid" and value.isascii() and value.isdigit():
+            return "greenhouse:" + value
+    return None

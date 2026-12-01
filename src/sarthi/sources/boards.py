@@ -23,6 +23,7 @@ from pydantic import ValidationError
 from sarthi.jobs.geo import country_name
 from sarthi.jobs.models import EmploymentType, JobPosting, RemoteType, Salary, SalaryPeriod
 from sarthi.queue.tasks import RetryableError
+from sarthi.sources import web
 from sarthi.sources.base import SearchQuery
 
 log = logging.getLogger(__name__)
@@ -83,7 +84,7 @@ def _posted_at(value: Any) -> datetime | None:
     if isinstance(value, datetime):
         return value if value.tzinfo else value.replace(tzinfo=UTC)
     if isinstance(value, date):
-        return datetime(value.year, value.month, value.day, tzinfo=UTC)
+        return web.publication_time(value)
     return None
 
 

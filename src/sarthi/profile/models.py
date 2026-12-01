@@ -8,12 +8,13 @@ country, countries the user can work in, countries where no visa is needed.
 from __future__ import annotations
 
 import hashlib
-from datetime import timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from sarthi.clock import local_day_start
 from sarthi.jobs.models import CountryCode, EmploymentType, Salary, Seniority
 
 DEFAULT_JOB_AGE_DAYS = 7
@@ -59,7 +60,7 @@ class Preferences(BaseModel):
     employment_types: frozenset[EmploymentType] = frozenset({EmploymentType.FULL_TIME})
     years_experience: float | None = Field(default=None, ge=0, le=60)
     min_salary: Salary | None = None
-    max_job_age_days: int = Field(default=DEFAULT_JOB_AGE_DAYS, ge=1, le=MAX_JOB_AGE_DAYS)
+    max_job_age_days: int = Field(default=DEFAULT_JOB_AGE_DAYS, ge=0, le=MAX_JOB_AGE_DAYS)
     # Asked by most Indian forms (Naukri, Darwinbox, Greenhouse for Indian companies); only fill forms, never
     # decide a match (2026-11-29). The amount is ``minimum``, as for the salary floor.
     current_ctc: Salary | None = Field(default=None, description="What the user is paid now (CTC).")
@@ -79,9 +80,13 @@ class Preferences(BaseModel):
         return self
 
     @property
-    def max_job_age(self) -> timedelta:
-        """How far back to show or apply to dated listings."""
-        return timedelta(days=self.max_job_age_days)
+    def today_only(self) -> bool:
+        """Whether listings must have been published during the local calendar day."""
+        return self.max_job_age_days == 0
+
+    def job_cutoff(self, now: datetime) -> datetime:
+        """The earliest eligible publication time for the profile's job window."""
+        return local_day_start(now) if self.today_only else now - timedelta(days=self.max_job_age_days)
 
     @property
     def work_countries(self) -> frozenset[str]:
@@ -119,3 +124,11 @@ class Profile(BaseModel):
 
 
 _FORM_ONLY = frozenset({"current_ctc", "notice_days", "notice_negotiable"})
+
+
+LOGIC_VERSION = "13-calendar-day-evidence"
+
+
+def match_version(profile: Profile) -> str:
+    """The profile and matching logic used for a stored result."""
+    return f"{profile.version}.{LOGIC_VERSION}"

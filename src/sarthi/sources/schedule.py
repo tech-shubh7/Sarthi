@@ -16,7 +16,7 @@ import logging
 import math
 import random
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
@@ -138,10 +138,17 @@ def look_back_hours(kind: str, state: SourceState | None, now: datetime) -> int:
     return max(1, min(MAX_LOOK_BACK_HOURS, math.ceil(since) + LOOK_BACK_MARGIN_HOURS))
 
 
-def query_for(profile: Profile | None, kind: str, hours_old: int) -> SearchQuery | None:
+def query_for(
+    profile: Profile | None, kind: str, hours_old: int, now: datetime | None = None
+) -> SearchQuery | None:
     """What to ask a source for; None when a board search has no profile (and so no roles) yet."""
+    query = SearchQuery(hours_old=hours_old)
+    if profile is not None and profile.preferences.today_only and now is not None:
+        cutoff = profile.preferences.job_cutoff(now)
+        hours = max(1, math.ceil((now - cutoff).total_seconds() / 3600))
+        query = replace(query, hours_old=hours, published_since=cutoff)
     if kind != "boards":
-        return SearchQuery(hours_old=hours_old)
+        return query
     if profile is None:
         return None
     prefs = profile.preferences
@@ -149,12 +156,7 @@ def query_for(profile: Profile | None, kind: str, hours_old: int) -> SearchQuery
     # default to the United States.
     only_remote = prefs.remote is RemotePreference.ONLY
     countries = (prefs.home_country,) if only_remote else tuple(sorted(prefs.work_countries))
-    return SearchQuery(
-        roles=prefs.roles,
-        countries=countries,
-        remote=only_remote,
-        hours_old=hours_old,
-    )
+    return replace(query, roles=prefs.roles, countries=countries, remote=only_remote)
 
 
 class SourceScheduler:
@@ -232,7 +234,7 @@ class SourceScheduler:
         profile = self._load_profile()
         new, failed, read = 0, [], 0
         for name, planned in self.planned.items():
-            query = query_for(profile, planned.kind, hours)
+            query = query_for(profile, planned.kind, hours, self._clock())
             if query is None:
                 continue
             read += 1
@@ -251,8 +253,9 @@ class SourceScheduler:
         planned = self.planned.get(task.key)
         if planned is None:
             return  # no longer configured
-        hours = look_back_hours(planned.kind, self.states.get(task.key), self._clock())
-        query = query_for(self._load_profile(), planned.kind, hours)
+        now = self._clock()
+        hours = look_back_hours(planned.kind, self.states.get(task.key), now)
+        query = query_for(self._load_profile(), planned.kind, hours, now)
         if query is None:
             return
         try:

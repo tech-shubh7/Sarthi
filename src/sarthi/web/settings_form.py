@@ -158,9 +158,9 @@ def _job_age(text: str, current: Profile | None, errors: dict[str, str]) -> int:
     fallback = current.preferences.max_job_age_days if current else DEFAULT_JOB_AGE_DAYS
     if not text:
         return fallback
-    days = int(text) if re.fullmatch(r"[0-9]{1,2}", text) else 0
-    if not 1 <= days <= MAX_JOB_AGE_DAYS:
-        errors["job_age"] = f"Enter a number from 1 to {MAX_JOB_AGE_DAYS}."
+    days = int(text) if re.fullmatch(r"[0-9]{1,2}", text) else -1
+    if not 0 <= days <= MAX_JOB_AGE_DAYS:
+        errors["job_age"] = f"Enter 0 for today only or a number from 1 to {MAX_JOB_AGE_DAYS}."
     return days
 
 

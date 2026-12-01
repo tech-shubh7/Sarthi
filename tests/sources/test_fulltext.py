@@ -321,3 +321,35 @@ async def test_a_fresh_posting_keeps_its_priority_after_its_page_is_read(
     await filler.handle(task)
     match = queue.claim([names.MATCH])
     assert match is not None and match.key == job
+
+
+async def test_page_publication_date_can_correct_a_newer_source_date(
+    filled: Any, job_store: JobStore
+) -> None:
+    page = Page("https://example.com/job", None, None, structured={"datePosted": "2026-10-01T12:00:00Z"})
+    filler, job_id = filled(page)
+    await filler.handle(TaskRecord(1, names.FILL_TEXT, job_id, {}, 1))
+    job = job_store.get(job_id)
+    assert job and job.posted_at and job.posted_at.isoformat() == "2026-10-01T12:00:00+00:00"
+    assert job_store.full_text(job_id) == "Snippet only."
+
+
+def test_multiple_structured_listings_require_the_current_page_url() -> None:
+    html = """<script type="application/ld+json">[
+        {"@type": "JobPosting", "url": "/jobs/one", "description": "Different listing"},
+        {"@type": "JobPosting", "url": "/jobs/two", "description": "Correct job description"}
+    ]</script>"""
+    job = find_job_posting(html, "https://jobs.example.com/jobs/two")
+    assert job and description_text(job) == "Correct job description"
+    assert find_job_posting(html, "https://jobs.example.com/careers") is None
+
+
+def test_structured_job_keeps_requirements_outside_the_main_description() -> None:
+    text = description_text(
+        {
+            "description": "<p>Build APIs in Python.</p>",
+            "experienceRequirements": "<p>3+ years building APIs.</p>",
+            "skills": "Python, PostgreSQL",
+        }
+    )
+    assert text and "Experience required: 3+ years" in text and "Skills: Python, PostgreSQL" in text

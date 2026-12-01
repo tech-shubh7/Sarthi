@@ -12,7 +12,7 @@ from sarthi.db.matches import MatchRecord, MatchStore
 from sarthi.db.tasks import TaskRecord
 from sarthi.matching.decide import Decision, Thresholds
 from sarthi.matching.funnel import evaluate
-from sarthi.profile.models import Profile
+from sarthi.profile.models import LOGIC_VERSION, Profile, match_version
 from sarthi.queue import names
 from sarthi.queue.tasks import DeferError, PermanentError, Priority, RetryableError, TaskQueue
 
@@ -23,21 +23,15 @@ WAIT_FOR_PROFILE_S = 3600
 AI_TRIES = 4  # then the keyword score is kept, marked as not read by the AI (never an instant alert)
 AI_WAIT_S = 1800  # 30 min, 1 h, 1.5 h: a free tier's minute and hourly limits reset in between
 CHAT_FIRST_WAIT_S = 20  # the user's own messages use the (local) AI first
-# Raised whenever the matching rules change meaning, so stored results (and alerts queued from them) are
-# recognised as out of date and redone.
-# 3: a job the AI could not read is never an instant alert. 4: "II" and manager titles are levels too.
-# 5: years read from labelled postings ("Experience: 3-5 Years"), VP titles, testing and embedded families,
-#    and a title with no posting text is never an instant alert.
-# 6: the AI names strengths and gaps apart; "0-2 years" asks no minimum; a title limits the countries.
-#    The score is the AI's must-have rubric; a job the AI could not read waits for it.
-# 8: audit fixes: unread postings are never scored from the title, senior duties, a "II" grade gives way to
-#    the years stated, lost dashes in year ranges, a missing top must-have caps the score.
-LOGIC_VERSION = "12-profile-freshness-pay"
-
-
-def match_version(profile: Profile) -> str:
-    """What a stored match was made with: this profile and this version of the matching logic."""
-    return f"{profile.version}.{LOGIC_VERSION}"
+__all__ = [
+    "AI_TRIES",
+    "AI_WAIT_S",
+    "ALERT_TASK",
+    "LOGIC_VERSION",
+    "WAIT_FOR_PROFILE_S",
+    "Matcher",
+    "match_version",
+]
 
 
 class Matcher:

@@ -28,13 +28,13 @@ from starlette.datastructures import FormData, UploadFile
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from sarthi import __version__
-from sarthi.clock import Clock, utcnow
+from sarthi.clock import Clock, local_day_start, utcnow
 from sarthi.db.application_dashboard import ApplicationDashboard, ApplicationFilters, ApplicationView
 from sarthi.db.dashboard import DashboardQueries
 from sarthi.db.documents import DocumentStore
 from sarthi.db.inbox import InboxQueries
 from sarthi.db.notices import NoticeStore
-from sarthi.profile.models import DEFAULT_JOB_AGE_DAYS
+from sarthi.profile.models import DEFAULT_JOB_AGE_DAYS, Profile, match_version
 from sarthi.profile.store import load_profile, profile_path
 from sarthi.web.actions import DashboardActions
 from sarthi.web.application_view import (
@@ -215,14 +215,21 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
     templates.env.globals.update(asset=asset, version=__version__, notice_kind=notice_kind)
 
     def current_match_version() -> str | None:
-        return actions.match_version() if actions is not None else None
-
-    def match_age_days() -> int:
         if actions is not None:
-            profile = actions.profile()
-        else:
-            profile = load_profile(profile_path(data_dir)) if data_dir is not None else None
-        return profile.preferences.max_job_age_days if profile else DEFAULT_JOB_AGE_DAYS
+            return actions.match_version()
+        profile = dashboard_profile()
+        return match_version(profile) if profile else None
+
+    def dashboard_profile() -> Profile | None:
+        if actions is not None:
+            return actions.profile()
+        return load_profile(profile_path(data_dir)) if data_dir is not None else None
+
+    def match_window(now: datetime) -> tuple[datetime, int]:
+        profile = dashboard_profile()
+        if profile is not None:
+            return profile.preferences.job_cutoff(now), profile.preferences.max_job_age_days
+        return now - timedelta(days=DEFAULT_JOB_AGE_DAYS), DEFAULT_JOB_AGE_DAYS
 
     def page(  # noqa: PLR0913 (the page, where it sits in the sidebar, and its own values)
         request: Request,
@@ -236,11 +243,9 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
     ) -> HTMLResponse:
         """``name`` rendered as page ``sub`` of sidebar section ``nav`` (``crumb``: a page not in it)."""
         now = clock()
-        start = now.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        start = local_day_start(now)
         overview = queries.overview(start)
-        inbox_counts = inbox.counts(
-            now - timedelta(days=match_age_days()), match_version=current_match_version()
-        )
+        inbox_counts = inbox.counts(match_window(now)[0], match_version=current_match_version())
         counts = application_board.counts()
         sections = sidebar(nav, sub, counts, inbox_counts)
         done = DONE.get(request.query_params.get("done", ""), "")
@@ -313,8 +318,7 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
         sort = sort if sort in MATCH_SORTS else "score"
         answer = answer if answer in MATCH_ANSWERS else "todo"
         q = q.strip()[:80]
-        days = match_age_days()
-        since = clock() - timedelta(days=days)
+        since, days = match_window(clock())
         current = DashboardQueries(conn, match_version=current_match_version())
         sources = current.match_sources(since)
         source = source if source in sources else ""

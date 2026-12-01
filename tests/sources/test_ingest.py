@@ -1,3 +1,4 @@
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -213,3 +214,25 @@ async def test_an_unusable_posting_does_not_drop_the_batch(ingestor: Ingestor) -
 
 def test_unknown_source_has_no_state(states: SourceStateStore) -> None:
     assert states.get("never-seen") is None
+
+
+async def test_today_search_skips_old_postings_and_verifies_undated_candidates(
+    job_store: JobStore, queue: TaskQueue, states: SourceStateStore, clock: FakeClock
+) -> None:
+    source = FakeSource()
+    cutoff = clock()
+    source.jobs = [
+        posting(1, posted_at=cutoff - timedelta(seconds=1)),
+        posting(2, posted_at=cutoff),
+        posting(3, posted_at=None),
+    ]
+    ingestor = Ingestor(job_store, queue, states, fill_text=True)
+    summary = await ingestor.run(source, SearchQuery(published_since=cutoff), alert=True)
+    assert (summary.fetched, summary.new, summary.queued) == (3, 2, 2)
+    accepted = queue.claim([MATCH_TASK])
+    verify = queue.claim(["fill_text"])
+    assert accepted and verify
+    dated = job_store.get(accepted.key)
+    undated = job_store.get(verify.key)
+    assert dated and dated.posted_at == cutoff
+    assert undated and undated.posted_at is None

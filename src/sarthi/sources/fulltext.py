@@ -163,15 +163,21 @@ class Fetcher:
             return Page(url, None, None, "login required")
         title_match = _TITLE.search(html)
         title = re.sub(r"\s+", " ", title_match.group(1)).strip()[:200] if title_match else None
+        return await self._content(url, title, html)
+
+    async def _content(self, url: str, title: str | None, html: str) -> Page:
+        structured = find_job_posting(html, url)
+        about = description_text(structured) if structured else None
+        if about and len(about) >= MIN_TEXT:
+            return Page(url, title, about, structured=structured)
         text = self._main_text(html, url)
-        structured = find_job_posting(html)
         if (text is None or len(text) < MIN_TEXT) and self._render_js:
             rendered_html = await self._render(url)
             rendered = self._main_text(rendered_html, url) if rendered_html else None
             if rendered and len(rendered) > len(text or ""):
                 text = rendered
             if rendered_html and structured is None:
-                structured = find_job_posting(rendered_html)
+                structured = find_job_posting(rendered_html, url)
         about = description_text(structured) if structured else None
         if about and len(about) > len(text or ""):
             # JavaScript-only job pages (Workday, ...) still carry the full description in their
