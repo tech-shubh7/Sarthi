@@ -38,6 +38,15 @@ class Overview:
 
 
 @dataclass(frozen=True, slots=True)
+class DiscoveryActivity:
+    """Recent intake, including listings that were filtered from Matches."""
+
+    found: int
+    last_ok_at: str | None
+    active_checks: int
+
+
+@dataclass(frozen=True, slots=True)
 class MatchRow:
     """One match worth showing."""
 
@@ -153,6 +162,17 @@ class DashboardQueries:
         link = str(row[0]) if row and row[0] else ""
         return link if link.startswith("https://t.me/") else None  # only ever a Telegram link
 
+    def discovery_activity(self, since: datetime) -> DiscoveryActivity:
+        """How many distinct jobs arrived and when a source last completed successfully."""
+        found = self._conn.execute(
+            "SELECT count(*) FROM job WHERE first_seen_at >= ?", (to_iso(since),)
+        ).fetchone()[0]
+        last_ok = self._conn.execute("SELECT max(last_ok_at) FROM source_state").fetchone()[0]
+        checks = self._conn.execute(
+            "SELECT count(*) FROM task WHERE type = 'source_check' AND status IN ('pending', 'running')"
+        ).fetchone()[0]
+        return DiscoveryActivity(int(found), last_ok, int(checks))
+
     def _match_filter(
         self, decisions: tuple[str, ...], since: datetime, query: str, answer: str = "any", source: str = ""
     ) -> tuple[str, list[object]]:
@@ -198,11 +218,12 @@ class DashboardQueries:
             " FROM job_match m JOIN job j ON j.id = m.job_id"
             " LEFT JOIN job_user u ON u.job_id = j.id"
             f" WHERE {where} ORDER BY"
+            " CASE WHEN ? = 'found' THEN j.first_seen_at END DESC,"
             " CASE WHEN ? = 'newest' THEN coalesce(j.posted_at, j.first_seen_at) END DESC,"
             " CASE WHEN ? = 'company' THEN j.company END COLLATE NOCASE,"
             " m.score DESC, coalesce(j.posted_at, j.first_seen_at) DESC, j.id LIMIT ? OFFSET ?"
         )
-        rows = self._conn.execute(sql, (*params, sort, sort, min(limit, MAX_ROWS), max(offset, 0)))
+        rows = self._conn.execute(sql, (*params, sort, sort, sort, min(limit, MAX_ROWS), max(offset, 0)))
         return [
             MatchRow(
                 r["id"],

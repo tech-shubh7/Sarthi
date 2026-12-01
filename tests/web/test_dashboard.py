@@ -326,3 +326,22 @@ def test_known_closed_jobs_drop_out_of_matches_without_erasing_saved_scores(
     job_store.record_availability(job_id, closed=True)
     assert "Closure regression listing" not in client.get("/matches").text
     assert MatchStore(conn).get(job_id) is not None
+
+
+def test_newly_found_sort_uses_discovery_time_not_publication_or_score(
+    client: TestClient, conn: sqlite3.Connection, job_store: JobStore, clock: FakeClock
+) -> None:
+    first = job_store.save(make_job(posted_at=clock(), title="First discovery")).job_id
+    match(conn, clock, first, 100, "alert")
+    clock.advance(120)
+    latest = job_store.save(
+        make_job(
+            posted_at=clock() - timedelta(hours=1),
+            title="Latest discovery",
+            url="https://boards.greenhouse.io/acme/jobs/222",
+        )
+    ).job_id
+    match(conn, clock, latest, 71, "digest")
+    page = client.get("/matches?sort=found").text
+    assert page.index("Latest discovery") < page.index("First discovery")
+    assert "2 found in the last hour" in page

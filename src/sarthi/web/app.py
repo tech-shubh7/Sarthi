@@ -117,6 +117,8 @@ DONE = {
     "matching_queued": "Eligible matches are queued. Follow their progress in Applications.",
     "matching_manual": "These applications need to be submitted on the employer's site.",
     "matching_empty": "No new eligible matches are ready to queue at your current threshold.",
+    "sources_checking": "Source checks queued. Reload this page to see their results.",
+    "sources_waiting": "No source is due. Checks already in progress or on cooldown will run in turn.",
     "login": "Opening the login page in a window on this computer (in Docker its link shows at the top of "
     "this page). Log in, then close the window; Sarthi checks the login. It never sees your password.",
 }
@@ -321,16 +323,17 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
         request: Request,
         show: str = "all",
         q: str = "",
-        sort: str = "score",
+        sort: str = "",
         answer: str = "todo",
         source: str = "",
         page_no: int = Query(1, alias="page"),
     ) -> HTMLResponse:
         show = show if show in DECISIONS else "all"
-        sort = sort if sort in MATCH_SORTS else "score"
         answer = answer if answer in MATCH_ANSWERS else "todo"
         q = q.strip()[:80]
-        since, days, recent = match_window(clock())
+        now = clock()
+        since, days, recent = match_window(now)
+        sort = sort if sort in MATCH_SORTS else ("found" if recent or days == 0 else "score")
         current = DashboardQueries(conn, match_version=current_match_version())
         sources = current.match_sources(since)
         source = source if source in sources else ""
@@ -352,6 +355,7 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
         return page(
             request, "matches.html", "matches", rows=rows, show=show, q=q, counts=counts, days=days,
             recent_hours=RECENT_DISCOVERY_HOURS if recent else 0,
+            discovery=current.discovery_activity(now - timedelta(hours=1)),
             sort=sort, sorts=MATCH_SORTS, answer=answer, answers=MATCH_ANSWERS, source=source,
             sources=[(s, s.split(":")[-1]) for s in sources],
             page=number, pages=pages, total=total, size=PAGE_SIZE, link=link,
@@ -529,6 +533,11 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
             mail_result=(said.startswith("Connected"), said),
             section="email",
         )
+
+    @app.post("/matches/check-sources", response_model=None)
+    async def check_sources(request: Request) -> Response:
+        act, _ = await checked_form(request)
+        return back("/matches?sort=found", "sources_checking" if act.check_sources() else "sources_waiting")
 
     @app.post("/matches/queue", response_model=None)
     async def queue_matches(request: Request) -> Response:

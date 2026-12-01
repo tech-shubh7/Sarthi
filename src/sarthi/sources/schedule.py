@@ -12,6 +12,7 @@ due.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import random
@@ -22,7 +23,7 @@ from urllib.parse import urlsplit
 
 from ats_scrapers import resolve_careers_url
 
-from sarthi.clock import Clock, from_iso, utcnow
+from sarthi.clock import Clock, from_iso, to_iso, utcnow
 from sarthi.db.source_state import SourceState, SourceStateStore
 from sarthi.db.tasks import TaskRecord
 from sarthi.profile.models import Profile, RemotePreference
@@ -34,7 +35,7 @@ from sarthi.sources.boards import LOCAL_BOARDS, JobBoardSource
 from sarthi.sources.feeds import FEEDS, FeedSource
 from sarthi.sources.freehire import FreehireSource
 from sarthi.sources.hackernews import HackerNewsSource
-from sarthi.sources.ingest import Ingestor
+from sarthi.sources.ingest import Ingestor, IngestReport
 from sarthi.sources.jobgether import JobgetherSource
 
 log = logging.getLogger(__name__)
@@ -44,6 +45,7 @@ MAX_LOOK_BACK_HOURS = 168
 LOOK_BACK_MARGIN_HOURS = 1
 MAX_BACKOFF_FACTOR = 8
 JITTER = 0.15  # each wait is its interval (times any backoff) +-15%
+EARLY_CHECK_INTERVAL = timedelta(minutes=20)
 MIN_WAIT = timedelta(minutes=1)  # the tick's own step: never due again sooner
 
 
@@ -149,7 +151,8 @@ def query_for(
         and now is not None
     ):
         cutoff = profile.preferences.job_cutoff(now)
-        hours = max(1, math.ceil((now - cutoff).total_seconds() / 3600))
+        window_hours = max(1, math.ceil((now - cutoff).total_seconds() / 3600))
+        hours = min(hours_old, window_hours) if kind == "boards" else window_hours
         query = replace(
             query,
             hours_old=hours,
@@ -190,6 +193,8 @@ class SourceScheduler:
         self._load_profile = load_profile
         self._clock = clock
         self._rng = rng or random.Random()  # noqa: S311  (timing drift, not security)
+        self._read_locks = {name: asyncio.Lock() for name in self.planned}
+        self._last_reads: dict[str, tuple[datetime, SearchQuery]] = {}
         self._jitter: dict[str, tuple[str, float]] = {}  # source -> (the check it is for, its factor)
         current = load_profile()
         self._profile_version = current.version if current else None  # a restart alone forces nothing
@@ -198,11 +203,18 @@ class SourceScheduler:
         """The user's current profile, or None before setup."""
         return self._load_profile()
 
-    def _due(self, planned: Planned, state: SourceState | None, now: datetime) -> bool:
+    def _due(
+        self, planned: Planned, state: SourceState | None, now: datetime, *, early: bool = False
+    ) -> bool:
         if state is None or state.last_checked_at is None:
             return True
         factor: int = min(2**state.consecutive_failures, MAX_BACKOFF_FACTOR)
-        wait = max(MIN_WAIT, planned.every * factor * self._drift(state.name, state.last_checked_at))
+        interval = (
+            min(planned.every, EARLY_CHECK_INTERVAL)
+            if early and not state.consecutive_failures
+            else planned.every
+        )
+        wait = max(MIN_WAIT, interval * factor * self._drift(state.name, state.last_checked_at))
         next_check: datetime = from_iso(state.last_checked_at) + wait
         return next_check <= now
 
@@ -217,22 +229,56 @@ class SourceScheduler:
             self._jitter[name] = kept
         return kept[1]
 
-    def tick(self) -> int:
-        """Queue every source that is due. Returns how many were queued."""
+    def tick(self, *, early: bool = False) -> int:
+        """Queue checks that are due, using a shorter healthy-source interval on startup or request."""
         now = self._clock()
         profile = self._load_profile()
         changed = profile is not None and profile.version != self._profile_version
         self._profile_version = profile.version if profile else None
         queued = 0
+        active = self.queue.store.active_keys(names.SOURCE_CHECK)
         for name, planned in self.planned.items():
-            if planned.kind == "boards" and profile is None:
-                continue  # board searches need the user's roles
-            new_search = planned.kind == "boards" and changed  # new roles or countries: search now
-            if new_search or self._due(planned, self.states.get(name), now):
-                # Its own lane: at NORMAL, checks queued behind a re-match backlog waited ~24 h.
-                self.queue.enqueue(names.SOURCE_CHECK, name, priority=Priority.SOURCE)
+            if (
+                name in active
+                or self._read_locks[name].locked()
+                or (planned.kind == "boards" and profile is None)
+            ):
+                continue
+            state = self.states.get(name)
+            new_search = (
+                planned.kind == "boards" and changed and (state is None or not state.consecutive_failures)
+            )
+            if new_search or self._due(planned, state, now, early=early):
+                self.queue.enqueue(
+                    names.SOURCE_CHECK, name, {"requested_at": to_iso(now)}, priority=Priority.SOURCE
+                )
                 queued += 1
         return queued
+
+    async def _read(
+        self, planned: Planned, query: SearchQuery, requested_at: datetime | None
+    ) -> IngestReport | None:
+        name = planned.source.name
+        async with self._read_locks[name]:
+            state = self.states.get(name)
+            if (
+                requested_at is not None
+                and state is not None
+                and state.consecutive_failures
+                and not self._due(planned, state, self._clock())
+            ):
+                return None
+            previous = self._last_reads.get(name)
+            if (
+                requested_at is not None
+                and previous is not None
+                and previous[0] >= requested_at
+                and _covers(previous[1], query)
+            ):
+                return None
+            report = await self.ingestor.run(planned.source, query, alert=True)
+            self._last_reads[name] = (self._clock(), query)
+            return report
 
     async def handle_catchup(self, task: TaskRecord) -> None:
         """``catchup`` task: read every source over the requested window, then queue the report.
@@ -241,6 +287,7 @@ class SourceScheduler:
         """
         hours = max(1, min(MAX_LOOK_BACK_HOURS, int(task.payload.get("hours") or 24)))
         profile = self._load_profile()
+        requested_at = _requested_time(task, "started")
         new, failed, read = 0, [], 0
         for name, planned in self.planned.items():
             query = query_for(profile, planned.kind, hours, self._clock())
@@ -248,12 +295,12 @@ class SourceScheduler:
                 continue
             read += 1
             try:
-                report = await self.ingestor.run(planned.source, query, alert=True)
+                report = await self._read(planned, query, requested_at)
             except (RetryableError, PermanentError) as error:
                 log.warning("catch-up: %s failed: %s", name, error)
                 failed.append(name)
                 continue
-            new += report.new
+            new += report.new if report is not None else 0
         payload = {**task.payload, "hours": hours, "sources": read, "new": new, "failed": failed}
         self.queue.enqueue(names.CATCHUP_REPORT, task.key, payload, delay=5, priority=Priority.BACKGROUND)
 
@@ -267,10 +314,32 @@ class SourceScheduler:
         query = query_for(self._load_profile(), planned.kind, hours, now)
         if query is None:
             return
+        requested_at = _requested_time(task, "requested_at")
         try:
-            report = await self.ingestor.run(planned.source, query, alert=True)
+            report = await self._read(planned, query, requested_at)
         except (RetryableError, PermanentError) as error:
             # Already recorded against the source's health; the next tick retries after a longer wait.
             log.warning("%s will be retried later: %s", task.key, error)
             return
-        log.info("%s: %d new job(s) in the last %d h", task.key, report.new, hours)
+        if report is not None:
+            log.info("%s: %d new job(s) in the last %d h", task.key, report.new, query.hours_old)
+
+
+def _requested_time(task: TaskRecord, key: str) -> datetime | None:
+    try:
+        return from_iso(str(task.payload.get(key, "")))
+    except ValueError:
+        return None
+
+
+def _covers(previous: SearchQuery, current: SearchQuery) -> bool:
+    """Whether a concurrent read already searched the current roles and its entire time window."""
+    if previous.hours_old is not None and (
+        current.hours_old is None or previous.hours_old < current.hours_old
+    ):
+        return False
+    if previous.published_since is not None and (
+        current.published_since is None or previous.published_since > current.published_since
+    ):
+        return False
+    return replace(previous, hours_old=current.hours_old, published_since=current.published_since) == current

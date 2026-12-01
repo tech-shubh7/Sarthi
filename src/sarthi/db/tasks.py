@@ -202,6 +202,13 @@ class TaskStore:
         ).fetchone()
         return int(row[0])
 
+    def active_keys(self, type_: str) -> set[str]:
+        """The keys already queued or running for this task type."""
+        rows = self._conn.execute(
+            "SELECT key FROM task WHERE type = ? AND status IN ('pending', 'running')", (type_,)
+        )
+        return {str(row[0]) for row in rows}
+
     def task_counts(self) -> dict[TaskStatus, int]:
         """How many tasks are in each status (every status present, zero when none)."""
         counts = dict.fromkeys(TaskStatus, 0)

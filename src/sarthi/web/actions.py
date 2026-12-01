@@ -90,6 +90,10 @@ class DashboardActions(Protocol):
         """Apply, skip or later on one job, like its Telegram buttons. False for an unknown job."""
         ...
 
+    def check_sources(self) -> int:
+        """Request a source check without bypassing its polling cooldown."""
+        ...
+
     def queue_matches(self) -> MatchBatch:
         """Schedule eligible current-profile matches using the existing auto-apply threshold."""
         ...

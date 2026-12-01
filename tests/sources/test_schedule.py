@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from sarthi.clock import to_iso
 from sarthi.db.jobs import JobStore
 from sarthi.db.source_state import SourceState, SourceStateStore
 from sarthi.db.tasks import TaskRecord, TaskStatus, TaskStore
@@ -161,7 +162,7 @@ async def test_tick_queues_due_sources_and_waits_for_a_profile(
     without_profile = make_scheduler([(boards, "boards"), (company, "company")], None)
     assert without_profile.tick() == 1  # only the company board: searches need roles
     with_profile = make_scheduler([(boards, "boards"), (company, "company")], make_profile())
-    assert with_profile.tick() == 2
+    assert with_profile.tick() == 1  # the company board is already waiting
     assert pending(task_store) == 2
 
 
@@ -339,3 +340,57 @@ def test_a_real_random_drift_stays_in_bounds_and_repeats_with_a_seed(
     assert first == due_after_minutes(7)  # the same seed, the same drift
     assert all(51 <= m <= 69 for m in first)  # 60 min +-15%, rounded up to the minute
     assert len(set(first)) > 1  # and it does drift
+
+
+def test_recent_board_polls_keep_shorter_incremental_windows(clock: FakeClock) -> None:
+    profile = make_profile(recent_discovery=True)
+    query = query_for(profile, "boards", 2, clock())
+    assert query and query.hours_old == 2
+    assert query.published_since == clock() - timedelta(hours=36)
+
+
+async def test_repeated_ticks_do_not_restart_an_active_check(
+    make_scheduler: Any, clock: FakeClock, queue: TaskQueue
+) -> None:
+    source = FakeSource("boards:linkedin", [])
+    scheduler = make_scheduler([(source, "boards")], make_profile())
+    assert scheduler.tick(early=True) == 1
+    task = queue.claim(["source_check"])
+    assert task is not None
+    clock.advance(60)
+    assert scheduler.tick(early=True) == 0
+    await scheduler.handle(task)
+    queue.complete(task)
+    assert queue.active("source_check") == 0
+    assert len(source.queries) == 1
+
+
+async def test_catchup_and_an_already_requested_poll_share_a_covering_read(
+    make_scheduler: Any, clock: FakeClock, queue: TaskQueue
+) -> None:
+    source = FakeSource("boards:linkedin", [])
+    scheduler = make_scheduler([(source, "boards")], make_profile())
+    assert scheduler.tick() == 1
+    await scheduler.handle_catchup(
+        TaskRecord(2, "catchup", "24", {"hours": 24, "started": to_iso(clock())}, 1)
+    )
+    task = queue.claim(["source_check"])
+    assert task is not None
+    await scheduler.handle(task)
+    assert len(source.queries) == 1
+
+
+async def test_early_check_runs_healthy_sources_only_when_due(
+    make_scheduler: Any, clock: FakeClock, queue: TaskQueue
+) -> None:
+    healthy = FakeSource("boards:indeed", [])
+    limited = FakeSource("boards:linkedin", RetryableError("HTTP 429"))
+    scheduler = make_scheduler([(healthy, "boards"), (limited, "boards")], make_profile())
+    for source in (healthy, limited):
+        await scheduler.handle(TaskRecord(1, "source_check", source.name, {}, 1))
+    assert scheduler.tick(early=True) == 0
+    clock.advance(25 * 60)
+    assert scheduler.tick() == 0
+    assert scheduler.tick(early=True) == 1
+    item = queue.claim(["source_check"])
+    assert item and item.key == healthy.name

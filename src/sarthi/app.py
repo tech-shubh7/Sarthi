@@ -157,6 +157,10 @@ class WebActions:
             self._app.queue.enqueue(task, job_id, priority=Priority.BACKGROUND)
         return len(recent)
 
+    def check_sources(self) -> int:
+        """Request an earlier check for healthy sources that are off cooldown."""
+        return self._app.sources.tick(early=True)
+
     def resume_text(self, data: bytes) -> str:
         """The uploaded resume's text; ``ValueError`` with the reason when it cannot be read."""
         try:
@@ -511,12 +515,14 @@ class App:
         return Worker(self.queue, handlers, concurrency=1, name="browser")
 
     async def _tick_sources(self, worker: Worker) -> None:
+        first = True
         while True:
             self.bot.chats.set_state(ALIVE_KEY, to_iso(self.clock()))
             await self.applier.engine.close_idle()  # forms nobody approved in time
             self.drop_closed_forms()
-            if self.sources.tick():
+            if self.sources.tick(early=first):
                 worker.wake()
+            first = False
             await asyncio.sleep(TICK_SECONDS)
 
     async def catch_up_after_absence(self) -> bool:

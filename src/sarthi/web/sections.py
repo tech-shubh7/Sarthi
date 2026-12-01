@@ -32,7 +32,12 @@ def notice_kind(kind: str) -> str:
     return NOTICE_KINDS.get(kind, kind.replace("_", " ").capitalize())
 
 
-MATCH_SORTS = {"score": "Best match", "newest": "Newest first", "company": "Company A-Z"}
+MATCH_SORTS = {
+    "found": "Newly found",
+    "newest": "Newest posted",
+    "score": "Best match",
+    "company": "Company A-Z",
+}
 # Matches by the user's answer; the first is the default (2026-11-29: "All" mixed applied jobs with new ones).
 MATCH_ANSWERS = {
     "todo": "Still to decide", "applied": "Applied or applying", "later": "Saved for later",

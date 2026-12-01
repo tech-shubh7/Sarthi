@@ -6,13 +6,20 @@
   <div>
     <p class="eyebrow">{% if recent_hours %}Last {{ recent_hours }} hours{% elif days == 0 %}Published today{% else %}Last {{ days }} days{% endif %}</p>
     <h1>Matches</h1>
-    <p class="lede">Jobs that fit your profile, best first. Answer them here or in Telegram: both stay in step.</p>
+    <p class="lede">Jobs that fit your profile. Answer them here or in Telegram.</p>
+    <p class="hint">{{ '{:,}'.format(discovery.found) }} found in the last hour{% if discovery.active_checks %} · {{ discovery.active_checks }} source checks pending or running{% elif discovery.last_ok_at %} · Last successful check {{ ago(discovery.last_ok_at) }}{% endif %}</p>
   </div>
   {% if can_edit %}
-  <form method="post" action="/matches/queue">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <button class="button" type="submit">Queue eligible strong matches</button>
-  </form>
+  <div class="row-actions">
+    <form method="post" action="/matches/check-sources">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="button quiet" type="submit">Check for new jobs</button>
+    </form>
+    <form method="post" action="/matches/queue">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="button" type="submit">Queue eligible strong matches</button>
+    </form>
+  </div>
   {% endif %}
 </header>
 
@@ -51,7 +58,11 @@
           <ul>{% for fact in r.reasons %}<li>{{ fact }}</li>{% endfor %}{% for note in r.notes %}<li>{{ note }}</li>{% endfor %}</ul>
         </details>{% endif %}
       </td>
-      <td data-label="Posted" class="faint">{% if r.posted_at %}{{ calendar_date(r.posted_at) if days == 0 and not recent_hours else ago(r.posted_at) }}{% if recent_hours %}<span class="job-sub">{{ 'Employer date' if r.employer_dated else 'Source date' }}</span>{% endif %}{% else %}Date unavailable{% endif %}</td>
+      <td data-label="Posted" class="faint">
+        {% if r.posted_at %}{{ calendar_date(r.posted_at) if recent_hours or days == 0 else ago(r.posted_at) }}{% else %}Date unavailable{% endif %}
+        {% if recent_hours and r.posted_at %}<span class="job-sub">{{ 'Employer date' if r.employer_dated else 'Source date' }}</span>{% endif %}
+        {% if recent_hours or days == 0 %}<span class="job-sub">Found {{ ago(r.first_seen_at) }}</span>{% endif %}
+      </td>
       <td data-label="Source"><span class="chip">{{ r.source.split(':')[-1] }}</span></td>
       <td data-label="Answer">
         {% if can_edit and r.status in (none, 'alerted', 'digested', 'later') %}
