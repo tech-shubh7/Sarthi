@@ -260,3 +260,28 @@ def test_a_board_repost_dated_today_cannot_override_an_old_employer_date() -> No
     rules = check_rules(job, make_profile(max_job_age_days=0), now=now)
     assert not rules.eligible
     assert "employer's publication date" in rules.blockers[0]
+
+
+async def test_recent_board_date_enables_review_without_allowing_auto_apply() -> None:
+    ai = SaysPerfect()
+    profile = make_profile(recent_discovery=True)
+    result = await evaluate(make_job(posted_at=NOW - timedelta(hours=30)), profile, NOW, ai=ai)
+    assert result.decision is Decision.DIGEST
+    assert result.outcome.rule == "publication_unverified"
+    assert ai.calls == 0
+
+
+@pytest.mark.parametrize(
+    "overrides, first_seen",
+    [
+        ({"posted_at": None}, NOW),
+        ({"employer_posted_at": NOW - timedelta(days=5)}, NOW),
+        ({"closed": True}, NOW),
+        ({"expires_at": NOW}, NOW),
+        ({}, NOW - timedelta(days=4)),
+    ],
+)
+def test_recent_mode_rejects_unknown_old_seen_earlier_and_closed_listings(overrides, first_seen) -> None:
+    job = make_job(**({"posted_at": NOW} | overrides))
+    profile = make_profile(recent_discovery=True)
+    assert not check_rules(job, profile, now=NOW, first_seen_at=first_seen).eligible

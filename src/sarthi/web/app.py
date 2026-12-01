@@ -34,7 +34,7 @@ from sarthi.db.dashboard import DashboardQueries
 from sarthi.db.documents import DocumentStore
 from sarthi.db.inbox import InboxQueries
 from sarthi.db.notices import NoticeStore
-from sarthi.profile.models import DEFAULT_JOB_AGE_DAYS, Profile, match_version
+from sarthi.profile.models import DEFAULT_JOB_AGE_DAYS, RECENT_DISCOVERY_HOURS, Profile, match_version
 from sarthi.profile.store import load_profile, profile_path
 from sarthi.web.actions import DashboardActions
 from sarthi.web.application_view import (
@@ -217,7 +217,12 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
 
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
-    templates.env.globals.update(asset=asset, version=__version__, notice_kind=notice_kind)
+    templates.env.globals.update(
+        asset=asset,
+        version=__version__,
+        notice_kind=notice_kind,
+        recent_discovery_hours=RECENT_DISCOVERY_HOURS,
+    )
 
     def current_match_version() -> str | None:
         if actions is not None:
@@ -230,11 +235,12 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
             return actions.profile()
         return load_profile(profile_path(data_dir)) if data_dir is not None else None
 
-    def match_window(now: datetime) -> tuple[datetime, int]:
+    def match_window(now: datetime) -> tuple[datetime, int, bool]:
         profile = dashboard_profile()
         if profile is not None:
-            return profile.preferences.job_cutoff(now), profile.preferences.max_job_age_days
-        return now - timedelta(days=DEFAULT_JOB_AGE_DAYS), DEFAULT_JOB_AGE_DAYS
+            prefs = profile.preferences
+            return prefs.job_cutoff(now), prefs.max_job_age_days, prefs.recent_discovery
+        return now - timedelta(days=DEFAULT_JOB_AGE_DAYS), DEFAULT_JOB_AGE_DAYS, False
 
     def page(  # noqa: PLR0913 (the page, where it sits in the sidebar, and its own values)
         request: Request,
@@ -324,7 +330,7 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
         sort = sort if sort in MATCH_SORTS else "score"
         answer = answer if answer in MATCH_ANSWERS else "todo"
         q = q.strip()[:80]
-        since, days = match_window(clock())
+        since, days, recent = match_window(clock())
         current = DashboardQueries(conn, match_version=current_match_version())
         sources = current.match_sources(since)
         source = source if source in sources else ""
@@ -345,6 +351,7 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
 
         return page(
             request, "matches.html", "matches", rows=rows, show=show, q=q, counts=counts, days=days,
+            recent_hours=RECENT_DISCOVERY_HOURS if recent else 0,
             sort=sort, sorts=MATCH_SORTS, answer=answer, answers=MATCH_ANSWERS, source=source,
             sources=[(s, s.split(":")[-1]) for s in sources],
             page=number, pages=pages, total=total, size=PAGE_SIZE, link=link,

@@ -9,6 +9,7 @@ from enum import StrEnum
 
 from sarthi.clock import Clock, to_iso, utcnow
 from sarthi.db.connection import transaction
+from sarthi.db.jobs import LISTING_OPEN_SQL
 
 
 class JobStatus(StrEnum):
@@ -88,10 +89,11 @@ class ChatStore:
         With ``profile_version``, only matches made with that profile count (older ones are being redone).
         """
         rows = self._conn.execute(
-            "SELECT m.job_id, m.score FROM job_match m JOIN job j ON j.id = m.job_id "
+            "SELECT m.job_id, m.score FROM job_match m JOIN job j ON j.id = m.job_id "  # noqa: S608 (fixed SQL fragment and bound values)
             "LEFT JOIN job_user u ON u.job_id = m.job_id "
             "WHERE m.decision IN ('alert', 'digest') AND u.job_id IS NULL "
             "AND (:version IS NULL OR m.profile_version = :version) "
+            f"AND {LISTING_OPEN_SQL} "
             "AND (:since IS NULL OR coalesce(j.posted_at, j.first_seen_at) >= :since) "
             "ORDER BY m.score DESC, m.matched_at DESC LIMIT :limit",
             {"version": profile_version, "limit": limit, "since": to_iso(since) if since else None},

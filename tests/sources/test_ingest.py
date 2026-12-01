@@ -228,7 +228,9 @@ async def test_today_search_skips_old_postings_and_verifies_undated_candidates(
         posting(4, posted_at=cutoff),
     ]
     ingestor = Ingestor(job_store, queue, states, fill_text=True)
-    summary = await ingestor.run(source, SearchQuery(published_since=cutoff), alert=True)
+    summary = await ingestor.run(
+        source, SearchQuery(published_since=cutoff, require_employer_date=True), alert=True
+    )
     assert (summary.fetched, summary.new, summary.queued) == (4, 3, 3)
     accepted = queue.claim([MATCH_TASK])
     verify = queue.claim(["fill_text"])

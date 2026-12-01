@@ -18,7 +18,7 @@ from sarthi.queue import names
 from sarthi.queue.tasks import MAX_ATTEMPTS, RetryableError, TaskQueue
 from sarthi.sources.fulltext import MIN_TEXT, Fetcher, Page
 from sarthi.sources.structured import description_text, is_employer_page
-from sarthi.sources.web import publication_time
+from sarthi.sources.web import closing_time, publication_time
 
 log = logging.getLogger(__name__)
 
@@ -62,17 +62,23 @@ class TextFiller:
     async def _fetch(self, job: JobPosting) -> Page:
         original, direct = str(job.url), str(job.apply_url or job.url)
         page = await self.fetcher.fetch(direct)
-        if direct != original and not (page.text or page.structured):
+        employer = is_employer_page(page.final_url, page.structured or {}, job.company)
+        if direct != original and not (page.text or page.structured or (page.closed and employer)):
             return await self.fetcher.fetch(original)
         return page
 
     def _keep(self, job_id: str, page: Page, company: str) -> None:
         data = page.structured or {}
+        employer = is_employer_page(page.final_url, data, company)
+        deadline = closing_time(data.get("validThrough")) if employer else None
+        self.jobs.record_availability(job_id, closed=page.closed, expires_at=deadline)
+        if page.closed:
+            return
         date = publication_time(data.get("datePosted"))
         text = page.text or ""
         useful = len(text) > len(self.jobs.full_text(job_id)) or len(description_text(data) or "") >= MIN_TEXT
         if date is not None or (useful and text):
-            employer_date = date if date and is_employer_page(page.final_url, data, company) else None
+            employer_date = date if employer else None
             self.jobs.set_full_text(
                 job_id, text if useful else "", posted_at=date, employer_posted_at=employer_date
             )

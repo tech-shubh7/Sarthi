@@ -82,9 +82,10 @@ async def evaluate(  # noqa: PLR0913 (explicit scoring inputs)
             outcome = Outcome(Decision.DIGEST, "unread")
         return MatchResult(score, outcome, (UNREAD_LINE, *reasons)[:MAX_REASONS], rules.notes, ai_used=False)
     ai_verdict: AiScore | None = None
-    # A model cannot confirm missing pay or a user's years of experience.
-    review_required = rules.salary_unverified or rules.experience_gap
-    ai_wanted = not review_required and ai is not None and ai.available and free_score >= thresholds.ai_from
+    # A model cannot confirm missing pay, a user's experience, or when the employer published a job.
+    ai_wanted = (
+        not rules.review_reason and ai is not None and ai.available and free_score >= thresholds.ai_from
+    )
     if ai is not None and ai_wanted:
         ai_verdict = await ai.score(job, profile)
 

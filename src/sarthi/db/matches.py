@@ -9,6 +9,7 @@ from datetime import datetime
 
 from sarthi.clock import Clock, to_iso, utcnow
 from sarthi.db.connection import transaction
+from sarthi.db.jobs import LISTING_OPEN_SQL
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,9 +82,10 @@ class MatchStore:
     def auto_apply_candidates(self, version: str, since: datetime, threshold: int) -> list[str]:
         """Current strong matches that are neither in the apply pipeline nor waiting for input."""
         rows = self._conn.execute(
-            "SELECT m.job_id FROM job_match m JOIN job j ON j.id = m.job_id"
+            "SELECT m.job_id FROM job_match m JOIN job j ON j.id = m.job_id"  # noqa: S608 (fixed SQL fragment and bound values)
             " LEFT JOIN job_user u ON u.job_id = m.job_id"
             " WHERE m.decision = 'alert' AND m.ai_used = 1 AND m.profile_version = ? AND m.score >= ?"
+            f" AND {LISTING_OPEN_SQL}"
             " AND coalesce(j.posted_at, j.first_seen_at) >= ?"
             " AND (u.status IS NULL OR u.status IN ('alerted', 'digested', 'apply'))"
             " AND NOT EXISTS (SELECT 1 FROM application a WHERE a.job_id = m.job_id)"

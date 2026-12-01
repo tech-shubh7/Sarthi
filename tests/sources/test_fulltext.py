@@ -385,3 +385,30 @@ async def test_employer_date_overwrites_an_unverified_board_date(filled: Any, jo
     job = job_store.get(job_id)
     assert job and job.employer_posted_at and job.posted_at == job.employer_posted_at
     assert job.employer_posted_at.isoformat() == "2026-11-18T12:00:00+00:00"
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        Page("https://boards.greenhouse.io/acme/jobs/1", None, None, "HTTP 410"),
+        Page("https://boards.greenhouse.io/acme/jobs/1", "Job no longer available", None),
+    ],
+)
+async def test_a_dead_listing_is_stored_as_closed(filled: Any, job_store: JobStore, page: Page) -> None:
+    filler, job_id = filled(page)
+    await filler.handle(TaskRecord(1, names.FILL_TEXT, job_id, {}, 1))
+    job = job_store.get(job_id)
+    assert job and job.closed
+
+
+async def test_an_employer_deadline_is_preserved(filled: Any, job_store: JobStore) -> None:
+    page = Page(
+        "https://boards.greenhouse.io/acme/jobs/1",
+        None,
+        None,
+        structured={"validThrough": "2026-11-23T12:30:00Z"},
+    )
+    filler, job_id = filled(page)
+    await filler.handle(TaskRecord(1, names.FILL_TEXT, job_id, {}, 1))
+    job = job_store.get(job_id)
+    assert job and job.expires_at and job.expires_at.isoformat() == "2026-11-23T12:30:00+00:00"

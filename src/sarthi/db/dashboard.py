@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from sarthi.clock import to_iso
+from sarthi.db.jobs import LISTING_OPEN_SQL
 
 MAX_ROWS = 200
 MAX_QUERY_CHARS = 80
@@ -53,6 +54,7 @@ class MatchRow:
     ai_used: bool = True  # False: only keywords were compared (the AI has not read the job yet)
     reasons: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
+    employer_dated: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,7 +157,9 @@ class DashboardQueries:
         self, decisions: tuple[str, ...], since: datetime, query: str, answer: str = "any", source: str = ""
     ) -> tuple[str, list[object]]:
         marks = ", ".join("?" * len(decisions))  # only "?" marks go into the SQL: the values are parameters
-        where = f"m.decision IN ({marks}) AND coalesce(j.posted_at, j.first_seen_at) >= ?"
+        where = (
+            f"m.decision IN ({marks}) AND {LISTING_OPEN_SQL} AND coalesce(j.posted_at, j.first_seen_at) >= ?"
+        )
         params: list[object] = [*decisions, to_iso(since)]
         if self._match_version is not None:
             where += " AND m.profile_version = ?"
@@ -189,7 +193,8 @@ class DashboardQueries:
         where, params = self._match_filter(decisions, since, query, answer, source)
         sql = (
             "SELECT j.id, j.title, j.company, j.canonical_url, j.source,"  # noqa: S608
-            " j.first_seen_at, j.posted_at, m.score, m.decision, m.ai_used, m.reasons, m.notes, u.status"
+            " j.first_seen_at, j.posted_at, m.score, m.decision, m.ai_used, m.reasons, m.notes, u.status,"
+            " json_extract(j.posting, '$.employer_posted_at') IS NOT NULL AS employer_dated"
             " FROM job_match m JOIN job j ON j.id = m.job_id"
             " LEFT JOIN job_user u ON u.job_id = j.id"
             f" WHERE {where} ORDER BY"
@@ -213,6 +218,7 @@ class DashboardQueries:
                 bool(r["ai_used"]),
                 tuple(json.loads(r["reasons"])),
                 tuple(json.loads(r["notes"])),
+                bool(r["employer_dated"]),
             )
             for r in rows
         ]
@@ -236,8 +242,9 @@ class DashboardQueries:
     def match_sources(self, since: datetime) -> list[str]:
         """The sources of the shown matches since ``since`` (for the Source filter), by name."""
         rows = self._conn.execute(
-            "SELECT DISTINCT j.source FROM job_match m JOIN job j ON j.id = m.job_id"
-            " WHERE m.decision IN ('alert', 'digest') AND coalesce(j.posted_at, j.first_seen_at) >= ?"
+            "SELECT DISTINCT j.source FROM job_match m JOIN job j ON j.id = m.job_id"  # noqa: S608 (fixed SQL fragment and bound values)
+            f" WHERE m.decision IN ('alert', 'digest') AND {LISTING_OPEN_SQL}"
+            " AND coalesce(j.posted_at, j.first_seen_at) >= ?"
             " AND (? IS NULL OR m.profile_version = ?) ORDER BY j.source",
             (to_iso(since), self._match_version, self._match_version),
         )

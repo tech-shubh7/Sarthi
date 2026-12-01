@@ -47,12 +47,26 @@ class RulesResult:
     scam_risk: str = "low"
     experience_gap: bool = False
     salary_unverified: bool = False
+    publication_unverified: bool = False
+
+    @property
+    def review_reason(self) -> str | None:
+        """The first unresolved requirement that makes an otherwise eligible match review-only."""
+        for reason, unresolved in (
+            ("experience_gap", self.experience_gap),
+            ("salary_unverified", self.salary_unverified),
+            ("publication_unverified", self.publication_unverified),
+        ):
+            if unresolved:
+                return reason
+        return None
 
 
 @dataclass
 class _Verdict:
     experience_gap: bool = False
     salary_unverified: bool = False
+    publication_unverified: bool = False
     blockers: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     location_points: int = 0
@@ -293,10 +307,27 @@ def _check_job_date(
         if verified is None or not preferences.job_cutoff(now) <= verified <= now:
             verdict.blockers.append("The employer's publication date is unavailable or outside today")
         return
+    if preferences.recent_discovery:
+        _check_recent_discovery(job, verdict, preferences.job_cutoff(now), now, first_seen_at)
+        return
     date = job.posted_at or first_seen_at
     if date is not None and date < preferences.job_cutoff(now):
         label = "Published" if job.posted_at is not None else "First seen"
         verdict.blockers.append(f"{label} more than {preferences.max_job_age_days} days ago")
+
+
+def _check_recent_discovery(
+    job: JobPosting, verdict: _Verdict, cutoff: datetime, now: datetime, first_seen_at: datetime | None
+) -> None:
+    date = job.employer_posted_at or job.posted_at
+    if date is None or not cutoff <= date <= now or (first_seen_at is not None and first_seen_at < cutoff):
+        verdict.blockers.append(
+            "No recent publication date, or this listing was already known outside the window"
+        )
+        return
+    if job.employer_posted_at is None:
+        verdict.publication_unverified = True
+        verdict.notes.append("Publication date reported by the source. Verify it on the employer's page.")
 
 
 def check_rules(
@@ -309,6 +340,8 @@ def check_rules(
 ) -> RulesResult:
     """Apply every hard rule to ``job``."""
     verdict = _Verdict()
+    if job.closed or (now is not None and job.expires_at is not None and job.expires_at <= now):
+        verdict.blockers.append("This listing is closed or expired")
     if now is not None:
         _check_job_date(job, profile, verdict, now, first_seen_at)
 
@@ -336,4 +369,5 @@ def check_rules(
         scam_risk=scam.risk,
         experience_gap=verdict.experience_gap,
         salary_unverified=verdict.salary_unverified,
+        publication_unverified=verdict.publication_unverified,
     )

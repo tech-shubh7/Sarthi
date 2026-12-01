@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import html
 import re
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any
 
@@ -122,6 +122,16 @@ def publication_time(value: Any) -> datetime | None:
         except ValueError:
             return None
     return datetime.combine(day, time.min).astimezone(UTC) if day is not None else parse_time(value)
+
+
+def closing_time(value: Any) -> datetime | None:
+    """A date-only application deadline includes the entire specified calendar day."""
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value.strip()):
+        try:
+            return publication_time(date.fromisoformat(value.strip()) + timedelta(days=1))
+        except (ValueError, OverflowError):
+            return None
+    return publication_time(value)
 
 
 def parse_time(value: Any) -> datetime | None:

@@ -18,6 +18,7 @@ from sarthi.clock import local_day_start
 from sarthi.jobs.models import CountryCode, EmploymentType, Salary, Seniority
 
 DEFAULT_JOB_AGE_DAYS = 7
+RECENT_DISCOVERY_HOURS = 36
 MAX_JOB_AGE_DAYS = 90
 
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -61,6 +62,7 @@ class Preferences(BaseModel):
     years_experience: float | None = Field(default=None, ge=0, le=60)
     min_salary: Salary | None = None
     max_job_age_days: int = Field(default=DEFAULT_JOB_AGE_DAYS, ge=0, le=MAX_JOB_AGE_DAYS)
+    recent_discovery: bool = False
     # Asked by most Indian forms (Naukri, Darwinbox, Greenhouse for Indian companies); only fill forms, never
     # decide a match (2026-11-29). The amount is ``minimum``, as for the salary floor.
     current_ctc: Salary | None = Field(default=None, description="What the user is paid now (CTC).")
@@ -82,10 +84,12 @@ class Preferences(BaseModel):
     @property
     def today_only(self) -> bool:
         """Whether listings must have been published during the local calendar day."""
-        return self.max_job_age_days == 0
+        return not self.recent_discovery and self.max_job_age_days == 0
 
     def job_cutoff(self, now: datetime) -> datetime:
         """The earliest eligible publication time for the profile's job window."""
+        if self.recent_discovery:
+            return now - timedelta(hours=RECENT_DISCOVERY_HOURS)
         return local_day_start(now) if self.today_only else now - timedelta(days=self.max_job_age_days)
 
     @property
@@ -115,6 +119,8 @@ class Profile(BaseModel):
         left_out: set[str] = set() if self.preferences.languages else {"languages"}
         if self.preferences.max_job_age_days == DEFAULT_JOB_AGE_DAYS:
             left_out.add("max_job_age_days")
+        if not self.preferences.recent_discovery:
+            left_out.add("recent_discovery")
         # Form-only facts are always left out (2026-11-29): forms read them live, and a new notice period must
         # not re-run every match or re-make every tailored resume.
         left_out |= _FORM_ONLY
@@ -126,7 +132,7 @@ class Profile(BaseModel):
 _FORM_ONLY = frozenset({"current_ctc", "notice_days", "notice_negotiable"})
 
 
-LOGIC_VERSION = "14-employer-publication-date"
+LOGIC_VERSION = "15-recent-discovery"
 
 
 def match_version(profile: Profile) -> str:

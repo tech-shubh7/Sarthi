@@ -45,6 +45,9 @@ _LOGIN_PATHS = (
 )  # fmt: skip
 _PASSWORD_INPUT = re.compile(r"<input[^>]+type=[\"']?password", re.IGNORECASE)
 _TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_CLOSED_TITLE = re.compile(
+    r"\b(?:job|position|posting) (?:is )?(?:closed|not found|no longer available)\b", re.I
+)
 
 
 @dataclass(frozen=True)
@@ -56,6 +59,13 @@ class Page:
     text: str | None  # None when unusable; ``note`` says why
     note: str | None = None
     structured: dict[str, Any] | None = None  # schema.org JobPosting in the page, if any
+
+    @property
+    def closed(self) -> bool:
+        """Whether the endpoint returned an explicit closed or missing posting."""
+        return self.note in ("HTTP 404", "HTTP 410") or (
+            self.structured is None and bool(_CLOSED_TITLE.search(self.title or ""))
+        )
 
 
 def _host_path(url: str) -> str:

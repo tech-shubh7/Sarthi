@@ -20,6 +20,11 @@ from sarthi.jobs.models import JobPosting
 
 FULL_TEXT_MAX_CHARS = 12_000
 """Full descriptions kept for the AI, compressed; longer ones are cut (benefits and legal text come last)."""
+LISTING_OPEN_SQL = (
+    "coalesce(json_extract(j.posting, '$.closed'), 0) = 0"
+    " AND (json_extract(j.posting, '$.expires_at') IS NULL"
+    " OR julianday(json_extract(j.posting, '$.expires_at')) > julianday('now'))"
+)
 REPOST_WINDOW = timedelta(days=30)
 """How long a company + role stays "the same job" when seen again on another board."""
 
@@ -141,8 +146,8 @@ class JobStore:
     def ids_recent_since(self, since: datetime) -> list[str]:
         """Ids within the freshness window, putting previously strong matches and newer listings first."""
         rows = self._conn.execute(
-            "SELECT j.id FROM job j LEFT JOIN job_match m ON m.job_id = j.id"
-            " WHERE coalesce(j.posted_at, j.first_seen_at) >= ?"
+            "SELECT j.id FROM job j LEFT JOIN job_match m ON m.job_id = j.id"  # noqa: S608 (fixed SQL fragment and bound values)
+            f" WHERE {LISTING_OPEN_SQL} AND coalesce(j.posted_at, j.first_seen_at) >= ?"
             " ORDER BY (m.decision IS 'alert') DESC, (m.decision IS 'digest') DESC,"
             " coalesce(j.posted_at, j.first_seen_at) DESC, j.id",
             (to_iso(since),),
@@ -158,7 +163,8 @@ class JobStore:
         """Whether the publication time, or discovery time if missing, is within the window."""
         return (
             self._conn.execute(
-                "SELECT 1 FROM job WHERE id = ? AND coalesce(posted_at, first_seen_at) >= ?",
+                f"SELECT 1 FROM job j WHERE id = ? AND {LISTING_OPEN_SQL}"  # noqa: S608
+                " AND coalesce(posted_at, first_seen_at) >= ?",
                 (job_id, to_iso(since)),
             ).fetchone()
             is not None
@@ -227,6 +233,22 @@ class JobStore:
                     "ON CONFLICT (job_id) DO UPDATE SET text_zlib = excluded.text_zlib",
                     (job_id, zlib.compress(cut.encode("utf-8"))),
                 )
+
+    def record_availability(
+        self, job_id: str, *, closed: bool = False, expires_at: datetime | None = None
+    ) -> None:
+        """Keep evidence that the application is closed or has an employer deadline."""
+        if not closed and expires_at is None:
+            return
+        stamp = to_iso(expires_at) if expires_at is not None else None
+        with transaction(self._conn) as c:
+            c.execute(
+                "UPDATE job SET posting = json_set(posting,"
+                " '$.closed', json(CASE WHEN ? OR json_extract(posting, '$.closed')"
+                " THEN 'true' ELSE 'false' END),"
+                " '$.expires_at', coalesce(?, json_extract(posting, '$.expires_at'))) WHERE id = ?",
+                (closed, stamp, job_id),
+            )
 
     def sources(self, job_id: str) -> list[str]:
         """Canonical links this job was seen at, first sighting first."""

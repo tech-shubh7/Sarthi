@@ -1151,7 +1151,7 @@ def build(settings: Settings, clock: Clock = utcnow) -> App:  # noqa: PLR0915 (a
         if current is None:
             return True
         now = clock()
-        if not jobs.is_recent(job_id, current.preferences.job_cutoff(now)):
+        if job.closed or not jobs.is_recent(job_id, current.preferences.job_cutoff(now)):
             return False
         # Publication and experience may be established by the employer page.
         return check_rules(
@@ -1188,14 +1188,15 @@ def build(settings: Settings, clock: Clock = utcnow) -> App:  # noqa: PLR0915 (a
             return "This listing has no publication date and was first seen outside your job age window."
         if text := jobs.full_text(job_id):
             job = job.model_copy(update={"description": text})
-        rules = check_rules(job, current, now=now)
+        first_seen = jobs.first_seen_at(job_id) if current.preferences.recent_discovery else None
+        rules = check_rules(job, current, now=now, first_seen_at=first_seen)
         if rules.blockers:
             return f"Held for review after checking the current profile: {rules.blockers[0]}."
-        if rules.experience_gap:
-            return "Could not verify that your experience meets the posting. Review it before applying."
-        if rules.salary_unverified:
-            return "The posting does not confirm pay within your preferences. Review it before applying."
-        return None
+        return {
+            "publication_unverified": "The employer has not confirmed when this listing was published.",
+            "experience_gap": "Could not verify that your experience meets the posting.",
+            "salary_unverified": "The posting does not confirm pay within your preferences.",
+        }.get(rules.review_reason or "")
 
     applier = Applier(
         ApplyEngine(

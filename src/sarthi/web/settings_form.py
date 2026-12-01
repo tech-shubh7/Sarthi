@@ -34,8 +34,8 @@ from sarthi.profile.models import (
 MAX_FIELD_CHARS = 2000
 FIELDS = (
     "roles", "home", "countries", "visa_free", "languages", "remote", "years", "skills", "salary",
-    "salary_max", "job_age", "current_ctc", "notice_days", "notice_negotiable", "exclude_companies",
-    "looking_for", "ruled_out",
+    "salary_max", "job_age", "job_window", "current_ctc", "notice_days", "notice_negotiable",
+    "exclude_companies", "looking_for", "ruled_out",
 )  # fmt: skip
 REMOTE_CHOICES = {
     RemotePreference.OK.value: "Remote, hybrid or on-site",
@@ -104,6 +104,7 @@ def form_values(profile: Profile | None) -> dict[str, str]:
             else ""
         ),
         "job_age": str(p.max_job_age_days),
+        "job_window": "recent" if p.recent_discovery else ("today" if p.today_only else "custom"),
         "current_ctc": _salary_text(p.current_ctc),
         "notice_days": str(p.notice_days) if p.notice_days is not None else "",
         "notice_negotiable": negotiable,
@@ -164,6 +165,21 @@ def _job_age(text: str, current: Profile | None, errors: dict[str, str]) -> int:
     return days
 
 
+def _job_window(values: dict[str, str], current: Profile | None, errors: dict[str, str]) -> tuple[int, bool]:
+    window = values["job_window"]
+    if window not in ("", "recent", "today", "custom"):
+        errors["job_window"] = "Choose a job freshness window."
+    if window == "today":
+        return 0, False
+    days = _job_age(values["job_age"], current, errors)
+    if window == "custom":
+        return days or DEFAULT_JOB_AGE_DAYS, False
+    recent = window == "recent" or (
+        not window and current is not None and current.preferences.recent_discovery
+    )
+    return days, recent
+
+
 def profile_from_form(form: Mapping[str, str], current: Profile | None, resume_text: str = "") -> FormResult:
     """The edited profile, or the problems. ``resume_text`` replaces the resume when given."""
     values = {key: str(form.get(key, ""))[:MAX_FIELD_CHARS].strip() for key in FIELDS}
@@ -187,7 +203,7 @@ def profile_from_form(form: Mapping[str, str], current: Profile | None, resume_t
     if "salary_max" not in form:
         values["salary_max"] = form_values(current).get("salary_max", "")
     salary = _salary_range(values, home, errors)
-    days = _job_age(values["job_age"], current, errors)
+    days, recent = _job_window(values, current, errors)
     current_ctc = None
     if values["current_ctc"] and not is_salary_skip(values["current_ctc"]):
         current_ctc = parse_salary(values["current_ctc"], home)
@@ -218,6 +234,7 @@ def profile_from_form(form: Mapping[str, str], current: Profile | None, resume_t
             years_experience=years,
             min_salary=salary,
             max_job_age_days=days,
+            recent_discovery=recent,
             current_ctc=current_ctc,
             notice_days=notice,
             notice_negotiable={"yes": True, "no": False}.get(values["notice_negotiable"]),

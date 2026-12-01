@@ -61,7 +61,24 @@
       {{ field('years', 'Years of work experience', '0 for a fresher', placeholder='1.5') }}
       {{ field('salary', 'Minimum salary', 'Empty for none. Forms asking your expected salary get this', placeholder='6 LPA, 80k GBP, USD 120000') }}
       {{ field('salary_max', 'Maximum salary', 'Optional. Use the same currency and pay period as the minimum', placeholder='USD 150000') }}
-      {{ field('job_age', 'Maximum posting age (days)', 'Enter 0 for today only (verified publication date)', placeholder='7') }}
+    </div>
+  </div>
+
+  <div class="form-section">
+    <h3>Job freshness</h3>
+    <div class="cols">
+      <div class="field{% if errors.get('job_window') %} has-error{% endif %}">
+        <label for="f-job_window">Find jobs from</label>
+        <select id="f-job_window" name="job_window" {% if not can_edit %}disabled{% endif %}>
+        {% for value, name in [('recent', 'Recent (' ~ recent_discovery_hours ~ ' hours)'), ('today', 'Today only'), ('custom', 'Custom age')] %}
+          <option value="{{ value }}" {% if values.get('job_window', 'custom') == value %}selected{% endif %}>{{ name }}</option>
+        {% endfor %}
+        </select>
+        {% if errors.get('job_window') %}<p class="error">{{ errors['job_window'] }}</p>{% else %}
+        <p class="hint">Recent includes dates reported by job boards for review. Today requires an employer date.</p>
+        {% endif %}
+      </div>
+      {{ field('job_age', 'Maximum posting age (days)', 'Used for Custom age', placeholder='7') }}
     </div>
   </div>
 

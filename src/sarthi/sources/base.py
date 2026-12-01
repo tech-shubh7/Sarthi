@@ -23,9 +23,8 @@ class SearchQuery:
     hours_old: int | None = None
     results_per_search: int = 50
     extra: dict[str, str] = field(default_factory=dict)
-    published_since: datetime | None = (
-        None  # calendar-day searches still admit undated candidates for verification
-    )
+    published_since: datetime | None = None  # undated candidates can still be verified from the job page
+    require_employer_date: bool = False
 
 
 class Source(Protocol):

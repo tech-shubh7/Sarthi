@@ -96,12 +96,13 @@ class Ingestor:
                 continue
             new += 1
             if queue_new:
-                verify = query.published_since is not None and posting.employer_posted_at is None
+                verify = query.require_employer_date and posting.employer_posted_at is None
+                undated = query.published_since is not None and posting.posted_at is None
                 incomplete = (
                     not posting.description_complete
                     or len(posting.description.strip()) < MIN_DESCRIPTION_CHARS
                 )
-                task = names.FILL_TEXT if self.fill_text and (verify or incomplete) else MATCH_TASK
+                task = names.FILL_TEXT if self.fill_text and (verify or undated or incomplete) else MATCH_TASK
                 self.queue.enqueue(task, job_id, priority=Priority.FRESH_JOB)
                 queued += 1
 

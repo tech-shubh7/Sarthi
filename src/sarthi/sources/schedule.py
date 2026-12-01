@@ -143,10 +143,19 @@ def query_for(
 ) -> SearchQuery | None:
     """What to ask a source for; None when a board search has no profile (and so no roles) yet."""
     query = SearchQuery(hours_old=hours_old)
-    if profile is not None and profile.preferences.today_only and now is not None:
+    if (
+        profile is not None
+        and (profile.preferences.today_only or profile.preferences.recent_discovery)
+        and now is not None
+    ):
         cutoff = profile.preferences.job_cutoff(now)
         hours = max(1, math.ceil((now - cutoff).total_seconds() / 3600))
-        query = replace(query, hours_old=hours, published_since=cutoff)
+        query = replace(
+            query,
+            hours_old=hours,
+            published_since=cutoff,
+            require_employer_date=profile.preferences.today_only,
+        )
     if kind != "boards":
         return query
     if profile is None:

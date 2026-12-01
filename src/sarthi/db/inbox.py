@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from sarthi.clock import to_iso
+from sarthi.db.jobs import LISTING_OPEN_SQL
 
 MAX_JOBS = 50
 _AUTO = "auto_apply.job."  # sarthi.db.chat: a job marked for auto-apply
@@ -77,8 +78,9 @@ class InboxQueries:
         """What waits; strong matches among jobs first seen since ``since``."""
         c = self._conn
         strong = c.execute(
-            "SELECT count(*) FROM job_match m JOIN job j ON j.id = m.job_id"
+            "SELECT count(*) FROM job_match m JOIN job j ON j.id = m.job_id"  # noqa: S608 (fixed SQL fragment and bound values)
             " LEFT JOIN job_user u ON u.job_id = j.id WHERE m.decision = 'alert'"
+            f" AND {LISTING_OPEN_SQL}"
             " AND coalesce(j.posted_at, j.first_seen_at) >= ?"
             " AND (u.status IS NULL OR u.status IN ('alerted', 'digested'))"
             " AND (? IS NULL OR m.profile_version = ?)",

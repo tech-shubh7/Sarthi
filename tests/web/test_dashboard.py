@@ -315,3 +315,14 @@ def test_rediscovered_old_job_is_hidden_from_matches(
     queries = DashboardQueries(conn, match_version="current")
     assert queries.count_matches(("alert",), clock() - timedelta(days=7)) == 0
     assert queries.matches(("alert",), clock() - timedelta(days=7)) == []
+
+
+def test_known_closed_jobs_drop_out_of_matches_without_erasing_saved_scores(
+    client: TestClient, conn: sqlite3.Connection, job_store: JobStore, clock: FakeClock
+) -> None:
+    job_id = job_store.save(make_job(title="Closure regression listing", posted_at=clock())).job_id
+    match(conn, clock, job_id, 85, "alert")
+    assert "Closure regression listing" in client.get("/matches").text
+    job_store.record_availability(job_id, closed=True)
+    assert "Closure regression listing" not in client.get("/matches").text
+    assert MatchStore(conn).get(job_id) is not None

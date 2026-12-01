@@ -643,3 +643,20 @@ def test_job_age_and_salary_range_survive_unrelated_profile_edits() -> None:
     assert saved.profile is not None
     assert saved.profile.preferences.max_job_age_days == 30
     assert saved.profile.preferences.min_salary == current.preferences.min_salary
+
+
+def test_profile_freshness_can_switch_between_recent_today_and_custom() -> None:
+    from sarthi.web.settings_form import form_values, profile_from_form  # noqa: PLC0415
+
+    current = make_profile(max_job_age_days=0)
+    values = form_values(current)
+    assert values["job_window"] == "today"
+    recent = profile_from_form(values | {"job_window": "recent"}, current)
+    assert recent.profile and recent.profile.preferences.recent_discovery
+    assert not recent.profile.preferences.today_only
+    assert form_values(recent.profile)["job_window"] == "recent"
+    today = profile_from_form(values | {"job_window": "today"}, recent.profile)
+    assert today.profile and today.profile.preferences.today_only
+    custom = profile_from_form(values | {"job_window": "custom", "job_age": "5"}, recent.profile)
+    assert custom.profile and custom.profile.preferences.max_job_age_days == 5
+    assert not custom.profile.preferences.recent_discovery

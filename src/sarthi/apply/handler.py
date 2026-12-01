@@ -290,6 +290,7 @@ class Applier:
             self._login_wall(task.key, url)
             return
         except PostingClosedError as error:
+            self.jobs.record_availability(task.key, closed=True)
             self.applications.record(task.key, ApplicationStatus.FAILED, site=site_of(url), detail=str(error))
             self._result(task.key, "closed", str(error), url=url)
             return
@@ -480,6 +481,7 @@ class Applier:
             except EnginePausedError:
                 raise DeferError(PAUSED_WAIT_S) from None
             except PostingClosedError as error:  # recorded as closed, not handed to the user
+                self.jobs.record_availability(job_id, closed=True)
                 detail = f"Not applied: {error}."
                 self.applications.record(job_id, ApplicationStatus.FAILED, site=site_of(url), detail=detail)
                 self._result(job_id, "closed", detail, url=url)
