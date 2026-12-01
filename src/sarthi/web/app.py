@@ -147,6 +147,11 @@ def ago(iso: str | None, now: datetime) -> str:
     return f"{minutes // (24 * MINUTES_PER_HOUR)} days ago"
 
 
+def calendar_date(iso: str) -> str:
+    """Display the listing's local calendar date even when the original had no time of day."""
+    return datetime.fromisoformat(iso).astimezone().strftime("%d %b %Y").lstrip("0")
+
+
 def read_only(db_path: Path) -> sqlite3.Connection:
     """A connection that cannot change anything (pages only read; changes go through the app)."""
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, check_same_thread=False)
@@ -263,6 +268,7 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
                 "ov": overview,
                 "inbox": inbox_counts,
                 "ago": lambda iso: ago(iso, now),
+                "calendar_date": calendar_date,
                 "retry_label": lambda iso: retry_label(iso, now),
                 "csrf": token,
                 "can_edit": actions is not None,

@@ -126,7 +126,7 @@ class Profile(BaseModel):
 _FORM_ONLY = frozenset({"current_ctc", "notice_days", "notice_negotiable"})
 
 
-LOGIC_VERSION = "13-calendar-day-evidence"
+LOGIC_VERSION = "14-employer-publication-date"
 
 
 def match_version(profile: Profile) -> str:

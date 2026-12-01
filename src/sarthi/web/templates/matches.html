@@ -51,7 +51,7 @@
           <ul>{% for fact in r.reasons %}<li>{{ fact }}</li>{% endfor %}{% for note in r.notes %}<li>{{ note }}</li>{% endfor %}</ul>
         </details>{% endif %}
       </td>
-      <td data-label="Posted" class="faint">{% if r.posted_at %}{{ ago(r.posted_at) }}{% else %}Date unavailable{% endif %}</td>
+      <td data-label="Posted" class="faint">{% if r.posted_at %}{{ calendar_date(r.posted_at) if days == 0 else ago(r.posted_at) }}{% else %}Date unavailable{% endif %}</td>
       <td data-label="Source"><span class="chip">{{ r.source.split(':')[-1] }}</span></td>
       <td data-label="Answer">
         {% if can_edit and r.status in (none, 'alerted', 'digested', 'later') %}
@@ -74,6 +74,6 @@
 {% elif q %}
 {{ empty('Nothing matches "' ~ q ~ '"', 'Try a shorter word, or another tab.') }}
 {% else %}
-{{ empty('No matches published today' if days == 0 else 'No matches in the last ' ~ days ~ ' days', 'Sarthi keeps looking. Strong matches also arrive in Telegram the moment they are found.') }}
+{{ empty('No employer-verified matches today' if days == 0 else 'No matches in the last ' ~ days ~ ' days', 'Sarthi keeps looking. Strong matches also arrive in Telegram the moment they are found.') }}
 {% endif %}
 {% endblock %}

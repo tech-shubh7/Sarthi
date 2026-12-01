@@ -17,7 +17,7 @@ from sarthi.jobs.models import JobPosting
 from sarthi.queue import names
 from sarthi.queue.tasks import MAX_ATTEMPTS, RetryableError, TaskQueue
 from sarthi.sources.fulltext import MIN_TEXT, Fetcher, Page
-from sarthi.sources.structured import description_text
+from sarthi.sources.structured import description_text, is_employer_page
 from sarthi.sources.web import publication_time
 
 log = logging.getLogger(__name__)
@@ -56,7 +56,7 @@ class TextFiller:
                 raise
             page = None  # the site kept failing: match on what the job has
         if page is not None:
-            self._keep(task.key, page)
+            self._keep(task.key, page, job.company)
         self.queue.enqueue(names.MATCH, task.key, priority=task.priority)
 
     async def _fetch(self, job: JobPosting) -> Page:
@@ -66,13 +66,16 @@ class TextFiller:
             return await self.fetcher.fetch(original)
         return page
 
-    def _keep(self, job_id: str, page: Page) -> None:
+    def _keep(self, job_id: str, page: Page, company: str) -> None:
         data = page.structured or {}
         date = publication_time(data.get("datePosted"))
         text = page.text or ""
         useful = len(text) > len(self.jobs.full_text(job_id)) or len(description_text(data) or "") >= MIN_TEXT
         if date is not None or (useful and text):
-            self.jobs.set_full_text(job_id, text if useful else "", posted_at=date)
+            employer_date = date if date and is_employer_page(page.final_url, data, company) else None
+            self.jobs.set_full_text(
+                job_id, text if useful else "", posted_at=date, employer_posted_at=employer_date
+            )
         else:
             log.debug("%s: no new listing details (%s)", job_id, page.note or "same or shorter text")
 

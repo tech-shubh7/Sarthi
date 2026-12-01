@@ -143,7 +143,8 @@ class JobStore:
         rows = self._conn.execute(
             "SELECT j.id FROM job j LEFT JOIN job_match m ON m.job_id = j.id"
             " WHERE coalesce(j.posted_at, j.first_seen_at) >= ?"
-            " ORDER BY (m.decision IS 'alert') DESC, coalesce(j.posted_at, j.first_seen_at) DESC, j.id",
+            " ORDER BY (m.decision IS 'alert') DESC, (m.decision IS 'digest') DESC,"
+            " coalesce(j.posted_at, j.first_seen_at) DESC, j.id",
             (to_iso(since),),
         )
         return [str(row["id"]) for row in rows]
@@ -185,17 +186,34 @@ class JobStore:
         with transaction(self._conn) as c:
             c.execute("UPDATE job SET posting = ? WHERE id = ?", (updated.model_dump_json(), job_id))
 
-    def set_full_text(self, job_id: str, text: str, *, posted_at: datetime | None = None) -> None:
-        """Save employer-page evidence while retaining any earlier known publication date."""
+    def set_full_text(
+        self,
+        job_id: str,
+        text: str,
+        *,
+        posted_at: datetime | None = None,
+        employer_posted_at: datetime | None = None,
+    ) -> None:
+        """Save listing text and publication evidence, preferring the earliest confirmed employer date."""
         cut = text[:FULL_TEXT_MAX_CHARS]
-        if not (cut or posted_at is not None):
+        if not (cut or posted_at is not None or employer_posted_at is not None):
             return
         with transaction(self._conn) as c:
-            if posted_at is not None:
+            if employer_posted_at is not None:
+                stamp = to_iso(employer_posted_at)
+                c.execute(
+                    "UPDATE job SET posted_at = ?, posting = json_set(posting, '$.posted_at', ?, "
+                    "'$.employer_posted_at', ?) WHERE id = ? AND "
+                    "(json_extract(posting, '$.employer_posted_at') IS NULL OR "
+                    "json_extract(posting, '$.employer_posted_at') > ?)",
+                    (stamp, stamp, stamp, job_id, stamp),
+                )
+            elif posted_at is not None:
                 stamp = to_iso(posted_at)
                 c.execute(
                     "UPDATE job SET posted_at = ?, posting = json_set(posting, '$.posted_at', ?)"
-                    " WHERE id = ? AND (posted_at IS NULL OR posted_at > ?)",
+                    " WHERE id = ? AND json_extract(posting, '$.employer_posted_at') IS NULL"
+                    " AND (posted_at IS NULL OR posted_at > ?)",
                     (stamp, stamp, job_id, stamp),
                 )
             if cut:

@@ -10,9 +10,12 @@ import html as html_lib
 import json
 import re
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
-from sarthi.jobs.dedupe import normalise_url
+from ats_scrapers import resolve_careers_url
+
+from sarthi.jobs.dedupe import norm, normalise_url
+from sarthi.sources.sites import NOT_CAREER_PAGES
 
 _LD_JSON = re.compile(r"<script[^>]+application/ld\+json[^>]*>(.*?)</script>", re.IGNORECASE | re.DOTALL)
 MAX_DESCRIPTION = 20_000
@@ -90,3 +93,23 @@ def description_text(posting: dict[str, Any]) -> str | None:
         if text and text.casefold() not in description.casefold():
             parts.append(f"{label}: {text}")
     return "\n\n".join(parts)
+
+
+def is_employer_page(url: str, job: dict[str, Any], company: str) -> bool:
+    """Recognize an employer or its hiring system before trusting its publication date."""
+    host = (urlsplit(url).hostname or "").removeprefix("www.")
+    labels = host.split(".")
+    if not host or set(labels) & NOT_CAREER_PAGES:
+        return False
+    resolved = resolve_careers_url(url)
+    if resolved is not None and str(resolved.ats) not in NOT_CAREER_PAGES:
+        return True
+    organization = job.get("hiringOrganization")
+    if isinstance(organization, dict):
+        website = organization.get("url")
+        if isinstance(website, str):
+            domain = (urlsplit(website).hostname or "").removeprefix("www.")
+            if domain and (host == domain or host.endswith("." + domain)):
+                return True
+    brand = norm(company).replace(" ", "")
+    return bool(brand) and any(label.replace("-", "") == brand for label in labels[:-1])

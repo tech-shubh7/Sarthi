@@ -175,6 +175,7 @@ class JobPosting(BaseModel):
     )
 
     posted_at: AwareDatetime | None = None
+    employer_posted_at: AwareDatetime | None = None
     fetched_at: AwareDatetime = Field(default_factory=_utc_now)
 
     @property

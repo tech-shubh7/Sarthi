@@ -96,7 +96,7 @@ class Ingestor:
                 continue
             new += 1
             if queue_new:
-                verify = query.published_since is not None and posting.posted_at is None
+                verify = query.published_since is not None and posting.employer_posted_at is None
                 incomplete = (
                     not posting.description_complete
                     or len(posting.description.strip()) < MIN_DESCRIPTION_CHARS

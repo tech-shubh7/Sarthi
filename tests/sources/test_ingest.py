@@ -223,12 +223,13 @@ async def test_today_search_skips_old_postings_and_verifies_undated_candidates(
     cutoff = clock()
     source.jobs = [
         posting(1, posted_at=cutoff - timedelta(seconds=1)),
-        posting(2, posted_at=cutoff),
+        posting(2, posted_at=cutoff, employer_posted_at=cutoff),
         posting(3, posted_at=None),
+        posting(4, posted_at=cutoff),
     ]
     ingestor = Ingestor(job_store, queue, states, fill_text=True)
     summary = await ingestor.run(source, SearchQuery(published_since=cutoff), alert=True)
-    assert (summary.fetched, summary.new, summary.queued) == (3, 2, 2)
+    assert (summary.fetched, summary.new, summary.queued) == (4, 3, 3)
     accepted = queue.claim([MATCH_TASK])
     verify = queue.claim(["fill_text"])
     assert accepted and verify
@@ -236,3 +237,5 @@ async def test_today_search_skips_old_postings_and_verifies_undated_candidates(
     undated = job_store.get(verify.key)
     assert dated and dated.posted_at == cutoff
     assert undated and undated.posted_at is None
+    board_dated = queue.claim(["fill_text"])
+    assert board_dated and job_store.get(board_dated.key).posted_at == cutoff

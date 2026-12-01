@@ -289,8 +289,9 @@ def _check_job_date(
 ) -> None:
     preferences = profile.preferences
     if preferences.today_only:
-        if job.posted_at is None or not preferences.job_cutoff(now) <= job.posted_at <= now:
-            verdict.blockers.append("No verified publication date today")
+        verified = job.employer_posted_at
+        if verified is None or not preferences.job_cutoff(now) <= verified <= now:
+            verdict.blockers.append("The employer's publication date is unavailable or outside today")
         return
     date = job.posted_at or first_seen_at
     if date is not None and date < preferences.job_cutoff(now):

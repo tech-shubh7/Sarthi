@@ -247,7 +247,16 @@ def test_today_requires_a_publication_date_inside_the_local_day(age: int | None,
     start = local_day_start(NOW)
     now = start + timedelta(hours=1)
     dates = {-1: start - timedelta(seconds=1), 0: start, 1: now + timedelta(seconds=1)}
-    job = make_job(posted_at=dates.get(age) if age is not None else None)
+    job = make_job(posted_at=start, employer_posted_at=dates.get(age) if age is not None else None)
     profile = make_profile(max_job_age_days=0)
     rules = check_rules(job, profile, now=now, first_seen_at=now)
     assert rules.eligible is expected
+
+
+def test_a_board_repost_dated_today_cannot_override_an_old_employer_date() -> None:
+    start = local_day_start(NOW)
+    now = start + timedelta(hours=2)
+    job = make_job(posted_at=now, employer_posted_at=start - timedelta(days=1))
+    rules = check_rules(job, make_profile(max_job_age_days=0), now=now)
+    assert not rules.eligible
+    assert "employer's publication date" in rules.blockers[0]

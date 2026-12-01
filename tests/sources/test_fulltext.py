@@ -14,7 +14,7 @@ from sarthi.queue.tasks import MAX_ATTEMPTS, Priority, RetryableError, TaskQueue
 from sarthi.sources import fulltext
 from sarthi.sources.fill import TextFiller
 from sarthi.sources.fulltext import Fetcher, Page
-from sarthi.sources.structured import description_text, find_job_posting
+from sarthi.sources.structured import description_text, find_job_posting, is_employer_page
 from tests.matching.conftest import make_job
 
 ARTICLE = (
@@ -353,3 +353,35 @@ def test_structured_job_keeps_requirements_outside_the_main_description() -> Non
         }
     )
     assert text and "Experience required: 3+ years" in text and "Skills: Python, PostgreSQL" in text
+
+
+@pytest.mark.parametrize(
+    ("url", "company", "employer"),
+    [
+        ("https://in.indeed.com/viewjob?jk=abc", "Example Employer", False),
+        ("https://freehire.me/jobs/dev", "Example Employer", False),
+        ("https://careers.siemens-healthineers.com/global/en/job/abc", "Siemens Healthineers", True),
+        (
+            "https://agilonhealth.wd1.myworkdayjobs.com/en-US/External/job/US/Engineer_R1",
+            "agilon health",
+            True,
+        ),
+        ("https://random-reposts.example/listing/abc", "Example Employer", False),
+    ],
+)
+def test_publisher_provenance_excludes_board_dates(url: str, company: str, employer: bool) -> None:
+    assert is_employer_page(url, {}, company) is employer
+
+
+async def test_employer_date_overwrites_an_unverified_board_date(filled: Any, job_store: JobStore) -> None:
+    page = Page(
+        "https://boards.greenhouse.io/acme/jobs/1",
+        None,
+        None,
+        structured={"datePosted": "2026-11-18T12:00:00Z"},
+    )
+    filler, job_id = filled(page)
+    await filler.handle(TaskRecord(1, names.FILL_TEXT, job_id, {}, 1))
+    job = job_store.get(job_id)
+    assert job and job.employer_posted_at and job.posted_at == job.employer_posted_at
+    assert job.employer_posted_at.isoformat() == "2026-11-18T12:00:00+00:00"

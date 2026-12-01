@@ -153,7 +153,8 @@ class WebActions:
         save_profile(self._path, profile)
         recent = self._app.bot.jobs.ids_recent_since(profile.preferences.job_cutoff(self._app.clock()))
         for job_id in recent:
-            self._app.queue.enqueue(names.MATCH, job_id, priority=Priority.BACKGROUND)
+            task = self._app.rematch_task(job_id, verify_date=profile.preferences.today_only)
+            self._app.queue.enqueue(task, job_id, priority=Priority.BACKGROUND)
         return len(recent)
 
     def resume_text(self, data: bytes) -> str:
@@ -543,13 +544,15 @@ class App:
             profile.preferences.job_cutoff(now) if profile else now - timedelta(days=DEFAULT_JOB_AGE_DAYS)
         )
         ids = jobs.ids_recent_since(cutoff)
+        verify_date = profile is not None and profile.preferences.today_only
         for job_id in ids:
-            self.queue.enqueue(self._rematch_task(job_id), job_id, priority=Priority.NORMAL)
+            task = self.rematch_task(job_id, verify_date=verify_date)
+            self.queue.enqueue(task, job_id, priority=Priority.NORMAL)
         chats.set_state(MATCH_LOGIC_KEY, LOGIC_VERSION)
         log.info("matching logic changed: %d recent job(s) queued to be matched again", len(ids))
         return len(ids)
 
-    def _rematch_task(self, job_id: str) -> str:
+    def rematch_task(self, job_id: str, *, verify_date: bool = False) -> str:
         """``fill_text`` for a job saved before its page was read (a title or a snippet only), else ``match``.
 
         Matching it again on a title alone checks nothing the new logic reads (years asked, level, skills).
@@ -559,7 +562,7 @@ class App:
         job = self.bot.jobs.get(job_id)
         if job is None:
             return names.MATCH
-        if not job.description_complete:
+        if not job.description_complete or (verify_date and job.employer_posted_at is None):
             return names.FILL_TEXT
         text = self.bot.jobs.full_text(job_id) or job.description
         if job.source not in CUT_SOURCES and len(text) > len(job.description):
