@@ -71,7 +71,7 @@ class Settings(BaseSettings):
     watch_companies: list[str] = Field(
         default=[], description="Company boards to watch as public careers URLs or hiring system/slug."
     )
-    boards_every_minutes: int = Field(default=60, ge=15)
+    boards_every_minutes: int = Field(default=45, ge=15)
     companies_every_minutes: int = Field(default=30, ge=5)
     feeds: list[str] = Field(
         default=[
@@ -83,14 +83,26 @@ class Settings(BaseSettings):
             "arbeitnow",
             "workingnomads",
             "hackernews",
+            "python-jobs",
+            "india-remote",
+            "new-grad",
+            "ats-new",
         ],
         description="Free public job feeds (no key).",
     )
-    feeds_every_minutes: int = Field(default=60, ge=15)
+    feeds_every_minutes: int = Field(default=25, ge=15)
     freehire: bool = Field(
         default=True, description="Search Freehire (~430 job sites and hiring systems) for your roles."
     )
     freehire_sources: list[str] = Field(default=[], description="Limit Freehire to these source names.")
+    india_career_boards: bool = Field(
+        default=True, description="Watch selected employers with public India listings."
+    )
+    matched_company_limit: int = Field(default=6, ge=0, le=25)
+    startup_jobs: bool = Field(default=True, description="Search role-specific public Startup Jobs feeds.")
+    idealist: bool = Field(default=True, description="Search public nonprofit job listings on Idealist.")
+    amazon_jobs: bool = Field(default=True, description="Search Amazon Jobs directly by role and country.")
+    shine: bool = Field(default=True, description="Search Shine's public job pages for roles in India.")
     jobgether: bool = Field(default=False, description="Search Jobgether's public remote-jobs API.")
     catalog: bool = Field(
         default=True,
@@ -128,6 +140,7 @@ class Settings(BaseSettings):
     # Also send without a tap on job boards with the user's login (LinkedIn, Naukri, Indeed, ...). Off by
     # default: those sites may restrict accounts that apply in bulk. /autoapply boards on|off changes it.
     auto_apply_job_boards: bool = False
+    auto_apply_allow_undisclosed_pay: bool = False
     # Rewrite resume lines for each job with the AI: in the person's own file when every changed line fits,
     # else on a page in their layout. Every change quotes its original line and may not add a tool, number,
     # company or result that line does not state (the "Python and Node.js" for Node.js-only work seen once is

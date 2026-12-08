@@ -10,7 +10,7 @@ import pytest
 
 from sarthi.apply import adapters
 from sarthi.apply.adapters import THANKS, PostingClosedError, adapter_for, apply_url, is_workday
-from sarthi.apply.engine import ApplyEngine, EnginePausedError, FillError, ResumeRoute
+from sarthi.apply.engine import ApplyEngine, EnginePausedError, FillError, ResumeRoute, dhl_apply_link
 from sarthi.jobs.forms import Applicant, FormContext
 
 FORMS = Path(__file__).parent / "forms"
@@ -458,3 +458,28 @@ async def test_preflight_follows_a_public_employer_link_without_pressing_apply(
         '<form><label for="cv">Resume</label><input id="cv" type="file"></form>', encoding="utf-8"
     )
     assert await engine.inspect_resume_route("job", board.as_uri()) == (ResumeRoute.UPLOAD, employer.as_uri())
+
+
+async def test_preflight_waits_for_late_resume_input(engine: ApplyEngine, tmp_path: Path) -> None:
+    page = tmp_path / "delayed.html"
+    page.write_text(
+        """<form id="application"></form><script>
+        setTimeout(() => document.querySelector('form').innerHTML =
+        '<label>Resume<input required type="file"></label>', 600)
+        </script>""",
+        encoding="utf-8",
+    )
+    route, _ = await engine.inspect_resume_route("delayed", page.as_uri())
+    assert route is ResumeRoute.UPLOAD
+
+
+def test_dhl_uses_only_the_matching_first_party_application_link() -> None:
+    posting = "https://careers.dhl.com/global/en/job/DPDHGLOBALAV395730ENGLOBALEXTERNAL/AI-Engineer"
+    target = "https://dpdhlgroup.avature.net/jobs/ApplicationMethods?jobId=395730"
+    html = (
+        '{"imApplyUrl":"https://wrong.example/jobs/ApplicationMethods?jobId=395730"},'
+        '{"imApplyUrl":"https://dpdhlgroup.avature.net/jobs/ApplicationMethods?jobId=395733"},'
+        '{"imApplyUrl":"' + target + '"}'
+    )
+    assert dhl_apply_link(posting, html) == target
+    assert dhl_apply_link(posting.replace("395730", "395731"), html) is None

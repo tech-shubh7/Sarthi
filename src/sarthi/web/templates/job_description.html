@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ job.title }} · Sarthi{% endblock %}
+{% block main %}
+<h1>{{ job.title }}</h1>
+<p>{{ job.company }} · {{ job.source }}</p>
+{% if description %}
+<h2>{{ 'Saved description' if job.description_complete else 'Available excerpt' }}</h2>
+{% for line in description.splitlines() if line.strip() %}<p>{{ line }}</p>{% endfor %}
+{% else %}<p>No description has been retrieved for this listing.</p>{% endif %}
+<a href="{{ job.url }}" target="_blank" rel="noopener noreferrer">Open original posting</a>
+{% endblock %}

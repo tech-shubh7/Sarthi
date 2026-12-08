@@ -79,15 +79,17 @@ async def test_stored_jobs_are_completed_and_lean(ingestor: Ingestor, job_store:
     assert len(stored.description) <= 701
 
 
-async def test_jobs_without_their_full_text_have_their_page_read_first(
+async def test_jobs_without_their_full_text_match_while_their_page_is_queued(
     job_store: JobStore, queue: TaskQueue, states: SourceStateStore
 ) -> None:
     filling = Ingestor(job_store, queue, states, fill_text=True)
     source = FakeSource()
     source.jobs = [posting(1, description="Snippet.", description_complete=False), posting(2)]
-    await filling.run(source, SearchQuery(), alert=True)
-    types = sorted(t.type for t in iter(queue.claim, None))
-    assert types == ["fill_text", MATCH_TASK]  # the full description (posting 2) goes straight to matching
+    report = await filling.run(source, SearchQuery(), alert=True)
+    tasks = list(iter(queue.claim, None))
+    assert report.queued == 2
+    assert [t.type for t in tasks] == ["fill_text", MATCH_TASK, MATCH_TASK]
+    assert tasks[0].key == tasks[1].key != tasks[2].key
     snippet_only = job_store.get(job_store.save(posting(1, description="Snippet.")).job_id)
     assert snippet_only is not None
     assert not snippet_only.description_complete  # a source's snippet stays marked a snippet
@@ -224,8 +226,8 @@ async def test_today_search_skips_old_postings_and_verifies_undated_candidates(
     source.jobs = [
         posting(1, posted_at=cutoff - timedelta(seconds=1)),
         posting(2, posted_at=cutoff, employer_posted_at=cutoff),
-        posting(3, posted_at=None),
-        posting(4, posted_at=cutoff),
+        posting(3, posted_at=None, description=""),
+        posting(4, posted_at=cutoff, description=""),
     ]
     ingestor = Ingestor(job_store, queue, states, fill_text=True)
     summary = await ingestor.run(
@@ -241,3 +243,20 @@ async def test_today_search_skips_old_postings_and_verifies_undated_candidates(
     assert undated and undated.posted_at is None
     board_dated = queue.claim(["fill_text"])
     assert board_dated and job_store.get(board_dated.key).posted_at == cutoff
+    assert queue.claim([MATCH_TASK]) is None
+
+
+async def test_existing_exact_posting_gains_full_description_once(
+    ingestor: Ingestor, job_store: JobStore
+) -> None:
+    source = FakeSource()
+    source.jobs = [posting(1, description="Just a preview", description_complete=False)]
+    await ingestor.run(source, SearchQuery())
+    source.jobs = [posting(1, description="Specific requirements and responsibilities. " * 80)]
+    result = await ingestor.run(source, SearchQuery())
+    assert (result.new, result.queued) == (0, 1)
+    task = ingestor.queue.claim()
+    assert task and task.type == MATCH_TASK
+    assert job_store.get(task.key).description_complete
+    assert len(job_store.full_text(task.key)) > 3000
+    assert (await ingestor.run(source, SearchQuery())).queued == 0

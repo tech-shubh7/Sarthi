@@ -83,15 +83,56 @@ def role_key(company: str | None, role: str | None) -> str | None:
 
 
 _POSTING_ID = re.compile(r"/jobs/(\d+)(?:/apply)?/?$")
+_SHINE_ID = re.compile(r"/jobs/[^/]+/[^/]+/(\d+)/?$")
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 _GREENHOUSE = frozenset({"boards.greenhouse.io", "job-boards.greenhouse.io"})
 _UUID_BOARDS = {"jobs.lever.co": "lever", "jobs.ashbyhq.com": "ashby"}
+_EIGHTFOLD_HOSTS = {
+    "apply.careers.microsoft.com": "microsoft",
+    "jobs.ericsson.com": "ericsson",
+    "nvidia.eightfold.ai": "nvidia",
+}
+
+
+def shine_job_id(url: str) -> str | None:
+    """The listing ID from a public Shine job detail URL."""
+    parts = urlsplit(url)
+    if parts.hostname in {"www.shine.com", "shine.com"} and (match := _SHINE_ID.fullmatch(parts.path)):
+        return match[1]
+    return None
+
+
+def board_listing_identity(url: str) -> str | None:
+    """Stable board ID, including LinkedIn detail URLs with a title slug."""
+    if shine := shine_job_id(url):
+        return f"shine:{shine}"
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if host == "linkedin.com" or host.endswith(".linkedin.com"):
+        match = re.fullmatch(r"/jobs/view/(?:[^/]+-)?([0-9]+)/?", parts.path)
+        if match:
+            return f"linkedin:{match[1]}"
+    return _employer_listing_identity(host, parts.path)
+
+
+def _employer_listing_identity(host: str, path: str) -> str | None:
+    if host == "careers.amd.com" and (match := re.fullmatch(r"/(?:careers-home/)?jobs/([0-9]+)", path)):
+        return f"amd:{match[1]}"
+    if host in _EIGHTFOLD_HOSTS and (match := re.fullmatch(r"/careers/job/([0-9]+)(?:/[^/]+)?", path)):
+        return f"{_EIGHTFOLD_HOSTS[host]}:{match[1]}"
+    if host.endswith(".keka.com") and (match := re.fullmatch(r"/careers/jobdetails/([0-9]+)", path, re.I)):
+        return f"keka/{host}:{match[1]}"
+    if host.endswith(".turbohire.co") and (match := re.fullmatch(r"/job/publicjobs/([^/]+)", path)):
+        return f"turbohire/{host}:{match[1]}"
+    return None
 
 
 def requisition_identity(url: str) -> str | None:
     """Return a job-specific ATS identity across supported public detail and apply URLs."""
     parts = urlsplit(url)
     host = parts.hostname or ""
+    if identity := board_listing_identity(url):
+        return identity
     if host in _GREENHOUSE and (found := _POSTING_ID.search(parts.path)):
         return "greenhouse:" + found[1]
     if host in _UUID_BOARDS:

@@ -83,3 +83,11 @@ def test_seniority_is_inferred_from_years_when_not_set() -> None:
     assert not any("Seniority" in r for r in unknown.reasons)
     veteran = prefilter(make_job(seniority="lead"), make_profile(years_experience=12), NOW)
     assert any("Seniority fits" in r for r in veteran.reasons)
+
+
+def test_unknown_job_level_gives_no_bonus_or_penalty() -> None:
+    job = make_job(seniority="unknown")
+    junior = prefilter(job, make_profile(seniority=["junior"]), NOW)
+    mid = prefilter(job, make_profile(seniority=["mid"]), NOW)
+    assert junior.score == mid.score
+    assert not any("Seniority" in reason for reason in junior.reasons)

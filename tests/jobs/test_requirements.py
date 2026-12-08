@@ -12,9 +12,9 @@ from sarthi.jobs.requirements import min_years_required
         ("Preferred skills:\n- 3 years of Go experience\nRequired skills:\n- 5 years of AWS experience", 5),
         ("A 12-month contract and 18–24 months of experience", 1.5),
         # a range from zero welcomes freshers: no minimum (seen live: "0-2" was read as "2+")
-        ("With 0-2 years of backend experience and knowledge of Node.js or Python", None),
-        ("0-2 years of backend development experience.", None),
-        ("Experience: 0 to 3 years", None),
+        ("With 0-2 years of backend experience and knowledge of Node.js or Python", 0),
+        ("0-2 years of backend development experience.", 0),
+        ("Experience: 0 to 3 years", 0),
         ("With 2-4 years of backend experience", 2),
         ("3-5 years experience", 3),
         ("3–5 years of experience", 3),
@@ -23,7 +23,7 @@ from sarthi.jobs.requirements import min_years_required
         ("10+ years of leadership experience preferred. 3+ years of Go experience", 3),
         ("10 years of company history. 3+ years of Go experience", 3),
         ("a 2 year contract", None),
-        ("0 years experience", None),
+        ("0 years experience", 0),
         ("40 years of experience", None),
         ("fresher", None),
         ("", None),
@@ -76,7 +76,7 @@ from sarthi.jobs.requirements import min_years_required
         ("Contract duration - 3 years", None),
         ("Notice period: 3 years", None),
         ("We have 25 years of operation and an average employee tenure of 15 years", None),
-        ("Experience: 0-2 years", None),  # freshers welcome: nothing to hold against the user
+        ("Experience: 0-2 years", 0),  # a stated zero is distinct from an unknown minimum
         ("Experience: 1-3 years", 1),
         # Postings in other languages.
         ("Mindestens 10 Jahre Berufserfahrung im Maschinenbau.", 10),
@@ -94,3 +94,17 @@ from sarthi.jobs.requirements import min_years_required
 )
 def test_min_years_required(text: str, years: float | None) -> None:
     assert min_years_required(text) == years
+
+
+@pytest.mark.parametrize(
+    "bound", ["up to 2 years", "at most 2 years", "no more than 2 years", "maximum of 2 years"]
+)
+def test_experience_ceiling_is_not_a_minimum(bound: str) -> None:
+    assert min_years_required(f"Candidates with {bound} of professional experience are eligible.") is None
+    assert min_years_required(f"{bound} of experience. Requires 1 year of Python.") == 1
+
+
+def test_fresher_alternative_keeps_other_explicit_minimum() -> None:
+    line = "Freshers and candidates with 02 years of experience are eligible."
+    assert min_years_required(line) is None
+    assert min_years_required(line + " Requires 1 year of Python experience.") == 1

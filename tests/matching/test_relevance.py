@@ -111,13 +111,23 @@ async def test_senior_titles_are_hidden_for_one_year(title: str) -> None:
 @pytest.mark.parametrize(
     "title",
     [
-        # Real titles a 1-year developer was sent (2026-11-21): "II" roles ask for 2-3 years.
         "Software Engineer II",
         "Software Development Engineer II - Machine Learning",
         "Applied AI Engineer II",
         "ML Engineer II",
         "Software Engineer 2, Managed Gateways",
         "SDE 2",
+    ],
+)
+def test_inferred_mid_level_is_reviewable_for_one_year(title: str) -> None:
+    job = make_job(title=title, description="We build Python software.")
+    result = check_rules(job, make_profile(years_experience=1))
+    assert result.eligible and result.experience_gap
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
         # Managing other engineers is a level, for someone who does not target manager roles.
         "Software Engineering Manager",
         "Senior Engineering Manager - AI & Python",
@@ -125,7 +135,7 @@ async def test_senior_titles_are_hidden_for_one_year(title: str) -> None:
         "AI Engineer – Team Lead / Manager (AI Transformation & Automation)",
     ],
 )
-async def test_mid_level_and_manager_titles_are_hidden_for_one_year(title: str) -> None:
+async def test_manager_titles_are_hidden_for_one_year(title: str) -> None:
     decision, why = await verdict(title)
     assert decision is Decision.HIDE, (title, why)
     assert "level role; you have 1" in why
@@ -137,10 +147,11 @@ async def test_levels_within_reach_are_kept() -> None:
         assert decision is not Decision.HIDE, (title, why)
 
 
-def test_mid_level_is_fine_from_two_years() -> None:
+def test_mid_level_with_unknown_years_still_needs_review_below_three_years() -> None:
     no_years = make_job(title="Software Engineer II", description="Build payment APIs in Python on AWS.")
-    assert check_rules(no_years, make_profile(years_experience=2)).eligible
-    assert not check_rules(no_years, make_profile(years_experience=1)).eligible
+    for years in (1, 2):
+        rules = check_rules(no_years, make_profile(years_experience=years))
+        assert rules.eligible and rules.experience_gap
 
 
 def test_the_years_a_posting_states_decide_over_a_ii_grade() -> None:
@@ -186,12 +197,22 @@ def test_senior_is_fine_with_enough_experience() -> None:
         ("AWS Production Support Software Engineer - INF 8-10 yrs", 8),
         ("Agile Scrum Master_4+Yrs_Pune", 4),
         ("AI Engineer", None),
+        ("AI Engineer (0-1y)", 0),
         ("Python 3.12 Engineer", None),
         ("Web3 Engineer", None),
     ],
 )
 def test_min_years_in_title(title: str, years: int | None) -> None:
     assert min_years_in_title(title) == years
+
+
+def test_zero_year_minimum_overrides_an_inferred_mid_level_grade() -> None:
+    profile = make_profile(roles=["Software Engineer"], years_experience=1)
+    result = check_rules(make_job(title="Software Engineer II", description="Experience: 0-2 years"), profile)
+    assert result.eligible and not result.experience_gap
+    assert not check_rules(
+        make_job(title="Software Engineer II", description="Requires 3 years of experience"), profile
+    ).eligible
 
 
 async def test_years_in_the_text_beyond_reach_hide_the_job() -> None:
@@ -319,6 +340,14 @@ async def test_a_title_with_no_posting_text_is_never_an_instant_alert() -> None:
 async def test_intern_in_the_title_wins_over_the_source() -> None:
     decision, why = await verdict("MERN Stack Developer Intern", employment_type="full_time")
     assert (decision, why) == (Decision.HIDE, "Internship role")
+
+
+@pytest.mark.parametrize("employment_type", ["unknown", "full_time"])
+def test_graduate_trainee_title_does_not_imply_internship(employment_type: str) -> None:
+    job = make_job(
+        title="Graduate Engineer Trainee", employment_type=employment_type, description="Build software."
+    )
+    assert check_rules(job, junior()).eligible
 
 
 # ---- titles and relevance --------------------------------------------------------------------------------

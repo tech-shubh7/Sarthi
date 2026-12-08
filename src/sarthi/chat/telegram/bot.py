@@ -272,8 +272,6 @@ class TelegramBot:
             return  # paused: the match waits for /today or the digest; shown before: never twice
         if not self._still_strong(task.key):
             return  # re-matched since (e.g. the profile changed): the alert is out of date
-        if self.catchup.running():
-            return  # a catch-up is collecting results: this match comes in its batch
         match = self.matches.get(task.key)
         if match is not None and self.auto.wanted(match):
             if chat_id is None:
@@ -285,6 +283,8 @@ class TelegramBot:
                 await self.api.send_message(chat_id, text, markup)
                 self.note("auto_apply", text, task.key)
             return
+        if self.catchup.running():
+            return  # ordinary alerts are grouped into the catch-up batch
         if chat_id is None:
             return  # no chat: the dashboard lists it with the other strong matches
         hour_ago = self._clock() - timedelta(hours=1)

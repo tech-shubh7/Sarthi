@@ -69,14 +69,14 @@ class Matcher:
         profile = self._load_profile()
         if profile is None:
             raise DeferError(WAIT_FOR_PROFILE_S)  # not set up yet: keep the job, try again later
-        if self.ai is not None and self._ai_paused():
-            raise DeferError(CHAT_FIRST_WAIT_S)  # the user is waiting on a reply: chat goes first
         job = self.jobs.get(task.key)
         if job is None:
             raise PermanentError(f"job {task.key} no longer exists")
         if full_text := self.jobs.full_text(task.key):
             # model_copy skips validation; safe here because the value is a plain str.
             job = job.model_copy(update={"description": full_text})
+        if not job.title_only and self.ai is not None and self._ai_paused():
+            raise DeferError(CHAT_FIRST_WAIT_S)  # the user is waiting on a reply: chat goes first
 
         thresholds = self._learned() if self._learned is not None else self.thresholds
         first_seen = (

@@ -24,7 +24,7 @@ from sarthi.sources.base import SearchQuery
 
 log = logging.getLogger(__name__)
 
-API = "https://freehire.me/api/v1/jobs/search"
+API = "https://freehire.me/api/v1/agent/jobs/search"
 PAGE = 100
 MAX_PAGES = 3
 DEFAULT_WITHIN_DAYS = 2
@@ -68,6 +68,7 @@ def to_posting(job: dict[str, Any]) -> JobPosting:
     countries = {str(c).upper() for c in job.get("countries") or () if isinstance(c, str) and len(c) == 2}  # noqa: PLR2004
     enrichment = _dict(job.get("enrichment"))
     remote = _WORK_MODE.get(str(job.get("work_mode") or ""), RemoteType.UNKNOWN)
+    description = web.plain_text(job.get("description"))
     data: dict[str, Any] = {
         "source": "freehire",
         "source_job_id": str(job.get("public_slug") or job.get("external_id") or "") or None,
@@ -79,9 +80,8 @@ def to_posting(job: dict[str, Any]) -> JobPosting:
         "remote_type": remote,
         "remote_countries": countries if remote is RemoteType.REMOTE else frozenset(),
         "seniority": _SENIORITY.get(str(enrichment.get("seniority") or ""), Seniority.UNKNOWN),
-        "description": _years_line(enrichment) + web.plain_text(job.get("description")),
-        # Cut at ~1,000 characters, before the requirements: the job's own page is read before matching.
-        "description_complete": False,
+        "description": _years_line(enrichment) + description,
+        "description_complete": bool(description),
         "posted_at": web.publication_time(job.get("posted_at")),
     }
     return JobPosting.model_validate(data)
@@ -95,7 +95,7 @@ def _years_line(enrichment: dict[str, Any]) -> str:
     holds the posting's minimum years.
     """
     years = enrichment.get("experience_years_min")
-    if isinstance(years, bool) or not isinstance(years, int | float) or not 0 < years <= 40:  # noqa: PLR2004
+    if isinstance(years, bool) or not isinstance(years, int | float) or not 0 <= years <= 40:  # noqa: PLR2004
         return ""
     return f"Experience required: {years:g}+ years.\n"
 
@@ -119,6 +119,8 @@ class FreehireSource:
             days = max(1, min(MAX_WITHIN_DAYS, math.ceil(query.hours_old / HOURS_PER_DAY)))
         params = {
             "q": role,
+            "q_fields": "title",
+            "description_format": "text",
             "open_within_days": str(days),
             "reality_exclude": "likely-evergreen",
             "sort": "created_at",
@@ -128,6 +130,9 @@ class FreehireSource:
         }
         if query.countries:
             params["countries"] = ",".join(c.lower() for c in query.countries)
+        if query.early_career and query.experience_years is not None:
+            params["experience_years_max"] = str(math.floor(query.experience_years))
+            params["experience_include_unspecified"] = "true"
         if query.remote:
             params["work_mode"] = "remote"
         return params

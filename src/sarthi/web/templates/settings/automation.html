@@ -22,6 +22,7 @@
       <p class="hint">Sarthi tells you on the <a href="/activity/auto-apply">Activity</a> page (and in Telegram, if connected) and waits {{ controls.auto_wait_minutes }} minutes for a Cancel. It sends a form
         without your tap only when every answer came from your profile{% if controls.auto_boards %}, also on LinkedIn, Naukri and other job boards with your login{% else %}, with job-board submissions shown under Apply yourself{% endif %}{% if controls.auto_daily_limit %},
         and at most {{ controls.auto_daily_limit }} a day{% endif %}. Anything else waits for your Submit.</p>{% endif %}
+      <p class="hint">Auto-apply with undisclosed pay is {{ "enabled" if controls.allow_undisclosed_pay else "disabled" }}.</p>
     </div>
   </div>
   <div class="form-actions"><button class="button" type="submit">Save</button></div>

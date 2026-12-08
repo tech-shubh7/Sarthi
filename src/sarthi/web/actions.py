@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
+from sarthi.profile.hiring_posts import HiringPost, PostSearch
 from sarthi.profile.models import Profile
 
 
@@ -22,6 +23,7 @@ class Controls:
     auto_daily_limit: int | None  # None: no daily cap
     auto_boards: bool = False  # auto-apply also sends on job boards with the user's login
     board_automation: bool = True
+    allow_undisclosed_pay: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +94,16 @@ class DashboardActions(Protocol):
 
     def check_sources(self) -> int:
         """Request a source check without bypassing its polling cooldown."""
+        ...
+
+    async def search_public_hiring_posts(
+        self, profile: Profile, options: list[PostSearch]
+    ) -> tuple[list[HiringPost], int]:
+        """Read the public index for a user-initiated LinkedIn Posts search."""
+        ...
+
+    async def search_linkedin_posts(self) -> str:
+        """Search through the existing signed-in browser and save the resulting shortlist."""
         ...
 
     def queue_matches(self) -> MatchBatch:

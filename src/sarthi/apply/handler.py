@@ -367,6 +367,12 @@ class Applier:
         if auto and self.chats is not None:
             self.chats.set_auto(task.key, on=False)  # one try: whatever happens next, the user decides
         if result.blanks:
+            self.applications.record(
+                task.key,
+                ApplicationStatus.NEEDS_HUMAN,
+                site=site_of(url),
+                detail="The application form asks for information that is missing from your profile.",
+            )
             self.answers.set_pending(
                 task.key, result.blanks
             )  # the form asked more than its public data showed

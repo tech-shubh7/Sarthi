@@ -29,6 +29,7 @@ from sarthi.db.tasks import TaskRecord
 from sarthi.profile.models import Profile, RemotePreference
 from sarthi.queue import names
 from sarthi.queue.tasks import PermanentError, Priority, RetryableError, TaskQueue
+from sarthi.sources.amazon import AmazonJobs
 from sarthi.sources.ats import CompanyBoardSource
 from sarthi.sources.base import SearchQuery, Source
 from sarthi.sources.boards import LOCAL_BOARDS, JobBoardSource
@@ -37,6 +38,9 @@ from sarthi.sources.freehire import FreehireSource
 from sarthi.sources.hackernews import HackerNewsSource
 from sarthi.sources.ingest import Ingestor, IngestReport
 from sarthi.sources.jobgether import JobgetherSource
+from sarthi.sources.python_jobs import PythonJobs
+from sarthi.sources.shine import ShineSource
+from sarthi.sources.turbohire import valid_tenant
 
 log = logging.getLogger(__name__)
 
@@ -69,6 +73,8 @@ def plan_sources(  # noqa: PLR0913  (one argument per source group)
     freehire: bool = False,
     searches: Sequence[Source] = (),
     jobgether: bool = False,
+    amazon_jobs: bool = False,
+    shine: bool = False,
     freehire_sources: Sequence[str] = (),
 ) -> list[Planned]:
     """Plan searches, feeds and company boards. Bad company entries are skipped.
@@ -84,6 +90,10 @@ def plan_sources(  # noqa: PLR0913  (one argument per source group)
             Planned(JobBoardSource((board,), add_country_boards=False), "boards", boards_every)
             for board in boards
         )
+    if amazon_jobs:
+        planned.append(Planned(AmazonJobs(), "boards", boards_every))
+    if shine:
+        planned.append(Planned(ShineSource(), "boards", boards_every))
     if freehire:
         planned.append(Planned(FreehireSource(sources=freehire_sources), "boards", boards_every))
     if jobgether:
@@ -92,6 +102,8 @@ def plan_sources(  # noqa: PLR0913  (one argument per source group)
     for feed in dict.fromkeys(f.strip().lower() for f in feeds):
         if feed == "hackernews":
             planned.append(Planned(HackerNewsSource(), "feed", feeds_every))
+        elif feed == "python-jobs":
+            planned.append(Planned(PythonJobs(), "feed", feeds_every))
         elif feed in FEEDS:
             planned.append(Planned(FeedSource(feed), "feed", feeds_every))
         else:
@@ -106,6 +118,21 @@ def plan_sources(  # noqa: PLR0913  (one argument per source group)
     return planned
 
 
+def matched_company_boards(links: Sequence[str], limit: int) -> list[str]:
+    """Pick distinct employer tenants from prior matches for bounded direct reads."""
+    if limit <= 0:
+        return []
+    systems = {"greenhouse", "lever", "ashby", "smartrecruiters", "workday", "recruitee", "keka", "turbohire"}
+    boards: dict[str, str] = {}
+    for link in links:
+        board = _company_board(link)
+        if board is not None and board.system in systems:
+            boards.setdefault(board.name, link)
+        if len(boards) >= limit:
+            break
+    return list(boards.values())
+
+
 def _company_board(entry: str) -> CompanyBoardSource | None:
     value = entry.strip()
     if value.casefold().startswith(("https://", "http://")):
@@ -118,6 +145,10 @@ def _company_board(entry: str) -> CompanyBoardSource | None:
                 or parsed.port not in (None, 443)
             ):
                 return None
+            host = parsed.hostname
+            tenant, _, suffix = host.partition(".")
+            if suffix == "turbohire.co" and valid_tenant(tenant):
+                return CompanyBoardSource("turbohire", tenant)
             resolved = resolve_careers_url(value)
         except ValueError:
             return None
@@ -159,6 +190,14 @@ def query_for(
             published_since=cutoff,
             require_employer_date=profile.preferences.today_only,
         )
+    if kind in {"feed", "company"} and profile is not None:
+        prefs = profile.preferences
+        countries = (
+            (prefs.home_country,)
+            if prefs.remote is RemotePreference.ONLY
+            else tuple(sorted(prefs.work_countries))
+        )
+        return replace(query, countries=countries)
     if kind != "boards":
         return query
     if profile is None:
@@ -168,7 +207,13 @@ def query_for(
     # default to the United States.
     only_remote = prefs.remote is RemotePreference.ONLY
     countries = (prefs.home_country,) if only_remote else tuple(sorted(prefs.work_countries))
-    return replace(query, roles=prefs.roles, countries=countries, remote=only_remote)
+    return replace(
+        query,
+        roles=prefs.roles,
+        countries=countries,
+        remote=only_remote,
+        experience_years=prefs.years_experience,
+    )
 
 
 class SourceScheduler:
@@ -229,7 +274,7 @@ class SourceScheduler:
             self._jitter[name] = kept
         return kept[1]
 
-    def tick(self, *, early: bool = False) -> int:
+    def tick(self, *, early: bool = False, full_window: bool = False) -> int:
         """Queue checks that are due, using a shorter healthy-source interval on startup or request."""
         now = self._clock()
         profile = self._load_profile()
@@ -250,7 +295,10 @@ class SourceScheduler:
             )
             if new_search or self._due(planned, state, now, early=early):
                 self.queue.enqueue(
-                    names.SOURCE_CHECK, name, {"requested_at": to_iso(now)}, priority=Priority.SOURCE
+                    names.SOURCE_CHECK,
+                    name,
+                    {"requested_at": to_iso(now), "full_window": full_window or new_search},
+                    priority=Priority.SOURCE,
                 )
                 queued += 1
         return queued
@@ -311,7 +359,11 @@ class SourceScheduler:
             return  # no longer configured
         now = self._clock()
         hours = look_back_hours(planned.kind, self.states.get(task.key), now)
-        query = query_for(self._load_profile(), planned.kind, hours, now)
+        profile = self._load_profile()
+        if planned.kind == "boards" and profile and task.payload.get("full_window"):
+            cutoff = profile.preferences.job_cutoff(now)
+            hours = min(MAX_LOOK_BACK_HOURS, max(1, math.ceil((now - cutoff).total_seconds() / 3600)))
+        query = query_for(profile, planned.kind, hours, now)
         if query is None:
             return
         requested_at = _requested_time(task, "requested_at")

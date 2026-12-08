@@ -21,6 +21,7 @@ from sarthi.sources.schedule import (
     Planned,
     SourceScheduler,
     look_back_hours,
+    matched_company_boards,
     plan_sources,
     query_for,
 )
@@ -109,7 +110,7 @@ def test_query_uses_the_profile() -> None:
     profile = make_profile(countries=["GB"])
     query = query_for(profile, "boards", 5)
     assert query == SearchQuery(
-        roles=("Backend Engineer",), countries=("GB", "IN"), remote=False, hours_old=5
+        roles=("Backend Engineer",), countries=("GB", "IN"), remote=False, hours_old=5, experience_years=3
     )
     remote_only = query_for(make_profile(remote="only"), "boards", 5)
     assert remote_only is not None
@@ -394,3 +395,24 @@ async def test_early_check_runs_healthy_sources_only_when_due(
     assert scheduler.tick(early=True) == 1
     item = queue.claim(["source_check"])
     assert item and item.key == healthy.name
+
+
+async def test_manual_board_check_searches_profile_window(make_scheduler: Any, clock: FakeClock) -> None:
+    source = FakeSource("boards:linkedin", [])
+    scheduler = make_scheduler([(source, "boards")], make_profile(recent_discovery=True))
+    await scheduler.handle(TaskRecord(1, "source_check", source.name, {}, 1))
+    clock.advance(3600)
+    await scheduler.handle(TaskRecord(2, "source_check", source.name, {"full_window": True}, 1))
+    assert source.queries[-1].hours_old == 36
+
+
+def test_direct_watch_selection_deduplicates_tenants_and_respects_limit() -> None:
+    links = [
+        "https://linkedin.com/jobs/view/123",
+        "https://boards.greenhouse.io/acme/jobs/111",
+        "https://boards.greenhouse.io/acme/jobs/222",
+        "https://jobs.lever.co/another-company/abc",
+    ]
+    assert matched_company_boards(links, 2) == [links[1], links[3]]
+    assert matched_company_boards(links, 1) == [links[1]]
+    assert matched_company_boards(links, 0) == []

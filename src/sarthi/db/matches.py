@@ -79,12 +79,54 @@ class MatchStore:
             matched_at=row["matched_at"],
         )
 
-    def auto_apply_candidates(self, version: str, since: datetime, threshold: int) -> list[str]:
+    def upgrade_role_review(  # noqa: PLR0913 (targeted revision-specific replay flags)
+        self,
+        previous: str,
+        current: str,
+        since: datetime,
+        *,
+        role_review: bool = True,
+        seniority_review: bool = True,
+        experience_review: bool = False,
+    ) -> list[str]:
+        """Keep compatible scores and return recent listings affected by the role-review changes."""
+        with transaction(self._conn) as c:
+            rows = c.execute(
+                "SELECT m.job_id FROM job_match m JOIN job j ON j.id = m.job_id"  # noqa: S608
+                " WHERE m.profile_version IN (?, ?)"
+                f" AND {LISTING_OPEN_SQL} AND coalesce(j.posted_at, j.first_seen_at) >= ?"
+                " AND ((? AND ((m.rule = 'not_eligible' AND m.hidden_because LIKE 'Asks for % years%')"
+                " OR (m.rule = 'weak' AND m.ai_used = 1)))"
+                " OR (? AND m.rule = 'publication_unverified') OR (? AND m.ai_used = 0"
+                " AND coalesce(json_extract(j.posting, '$.seniority'), 'unknown') = 'unknown'"
+                " AND m.rule NOT IN ('unread', 'not_eligible', 'not_relevant'))"
+                " OR (? AND m.decision = 'hide' AND (m.rule = 'not_relevant' OR (m.rule = 'not_eligible'"
+                " AND m.hidden_because LIKE 'Mid level role; you have %'))))"
+                " ORDER BY j.first_seen_at DESC, j.id",
+                (
+                    previous,
+                    current,
+                    to_iso(since),
+                    experience_review,
+                    not previous.endswith(".20-source-date-scoring"),
+                    seniority_review,
+                    role_review,
+                ),
+            ).fetchall()
+            c.execute(
+                "UPDATE job_match SET profile_version = ? WHERE profile_version = ?", (current, previous)
+            )
+        return [str(row[0]) for row in rows]
+
+    def auto_apply_candidates(
+        self, version: str, since: datetime, threshold: int, *, include_unverified_pay: bool = False
+    ) -> list[str]:
         """Current strong matches that are neither in the apply pipeline nor waiting for input."""
         rows = self._conn.execute(
             "SELECT m.job_id FROM job_match m JOIN job j ON j.id = m.job_id"  # noqa: S608 (fixed SQL fragment and bound values)
             " LEFT JOIN job_user u ON u.job_id = m.job_id"
             " WHERE m.decision = 'alert' AND m.ai_used = 1 AND m.profile_version = ? AND m.score >= ?"
+            " AND (? OR m.rule != 'salary_unverified')"
             f" AND {LISTING_OPEN_SQL}"
             " AND coalesce(j.posted_at, j.first_seen_at) >= ?"
             " AND (u.status IS NULL OR u.status IN ('alerted', 'digested', 'apply'))"
@@ -95,9 +137,21 @@ class MatchStore:
             " AND t.type IN ('auto_apply','resume_preflight','documents','documents_ready',"
             " 'form_check','apply','submit'))"
             " ORDER BY m.score DESC, coalesce(j.posted_at, j.first_seen_at) DESC, m.job_id",
-            (version, threshold, to_iso(since)),
+            (version, threshold, include_unverified_pay, to_iso(since)),
         )
         return [str(row[0]) for row in rows]
+
+    def career_links(self, version: str, since: datetime) -> list[str]:
+        """Recent good-fit matches as candidates for direct employer polling."""
+        rows = self._conn.execute(
+            "SELECT j.canonical_url, json_extract(j.posting, '$.apply_url')"  # noqa: S608
+            " FROM job_match m JOIN job j ON j.id = m.job_id"
+            f" WHERE {LISTING_OPEN_SQL} AND m.profile_version = ? AND m.score >= 70"
+            " AND m.decision IN ('alert', 'digest') AND j.first_seen_at >= ?"
+            " ORDER BY m.score DESC, j.first_seen_at DESC, j.id LIMIT 200",
+            (version, to_iso(since)),
+        )
+        return list(dict.fromkeys(str(url) for row in rows for url in row if url))
 
     def counts(self) -> dict[str, int]:
         """How many jobs got each decision."""

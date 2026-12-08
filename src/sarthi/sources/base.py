@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Protocol
 
 from sarthi.jobs.models import JobPosting
+from sarthi.jobs.requirements import EARLY_CAREER_YEARS
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +26,12 @@ class SearchQuery:
     extra: dict[str, str] = field(default_factory=dict)
     published_since: datetime | None = None  # undated candidates can still be verified from the job page
     require_employer_date: bool = False
+    experience_years: float | None = None
+
+    @property
+    def early_career(self) -> bool:
+        """Whether the profile explicitly states fewer than three years of experience."""
+        return self.experience_years is not None and self.experience_years < EARLY_CAREER_YEARS
 
 
 class Source(Protocol):

@@ -251,6 +251,10 @@ async def test_rows_with_junk_values_are_skipped_not_fatal(feed: str) -> None:
     body: Any = {"jobs": [junk], "data": [junk]} if feed not in ("remoteok", "workingnomads") else [junk]
     if feed == "weworkremotely":
         body = "<rss><channel><item><title>A: B</title><link>ftp://x</link></item></channel></rss>"
+    elif feed == "ats-new":
+        body = "url,title,company,posted_at\nftp://jobs.example.com,Developer,Acme,2026-11-20T08:00:00Z\n"
+    elif feed == "new-grad":
+        body = [junk | {"active": True, "is_visible": True, "date_posted": EPOCH_NOW}]
     assert await read(feed, body) == []
 
 
@@ -504,6 +508,9 @@ async def test_freehire_searches_each_role_with_the_users_filters() -> None:
     assert job.remote_countries == {"IN"}
     assert job.seniority is Seniority.SENIOR
     params = seen[0].url.params
+    assert seen[0].url.path == "/api/v1/agent/jobs/search"
+    assert params["description_format"] == "text"
+    assert params["q_fields"] == "title"
     assert "source" not in params
     assert (params["countries"], params["work_mode"], params["open_within_days"]) == ("in", "remote", "3")
 
@@ -565,6 +572,18 @@ async def test_freehire_without_roles_asks_nothing() -> None:
     assert seen == []
 
 
+@pytest.mark.parametrize(("years", "expected"), [(0, "0"), (1, "1"), (1.5, "1"), (3, None), (None, None)])
+async def test_freehire_uses_native_experience_filter_without_dropping_unstated_years(
+    years: float | None, expected: str | None
+) -> None:
+    mock, requests = freehire({"Web Developer": [freehire_job(1)]})
+    source = FreehireSource(transport=mock)
+    assert len(await source.fetch(SearchQuery(roles=("Web Developer",), experience_years=years))) == 1
+    params = requests[0].url.params
+    assert params.get("experience_years_max") == expected
+    assert params.get("experience_include_unspecified") == ("true" if expected is not None else None)
+
+
 def test_freehire_window_is_clamped() -> None:
     long = FreehireSource._params("x", SearchQuery(hours_old=24 * 365), 0)
     short = FreehireSource._params("x", SearchQuery(hours_old=1), 0)
@@ -574,7 +593,7 @@ def test_freehire_window_is_clamped() -> None:
 
 @pytest.mark.parametrize(
     ("years", "needed"),
-    [(3, 3), (2.5, 2.5), (0, None), (None, None), ("3", None), (True, None), (99, None)],
+    [(3, 3), (2.5, 2.5), (0, 0), (None, None), ("3", None), (True, None), (99, None)],
 )
 def test_freehire_reads_its_own_years_asked(years: Any, needed: float | None) -> None:
     # Freehire cuts the posting at ~1,000 characters, before "3+ years": its enrichment carries the years
@@ -587,7 +606,92 @@ def test_freehire_reads_its_own_years_asked(years: Any, needed: float | None) ->
     assert "Build APIs in Python." in posting.description
 
 
-def test_freehire_snippets_are_read_from_their_page() -> None:
+def test_freehire_agent_search_supplies_description() -> None:
     """2026-11-30: Freehire sends ~1,000 characters, cut before the requirements; it was taken as complete."""
     posting = to_posting(freehire_job(1, description="<p>" + "About us. " * 100 + "</p>"))
-    assert posting.description_complete is False
+    assert posting.description_complete
+    assert not to_posting(freehire_job(1, description="")).description_complete
+
+
+async def test_india_remote_uses_original_link_and_conservative_eligibility() -> None:
+    base = {
+        "id": "002",
+        "title": "Backend Engineer",
+        "company": "Acme",
+        "apply_url": "https://jobs.example.com/002",
+        "roliva_url": "https://example.com/aggregator/002",
+        "location": "Asia Pacific",
+        "eligibility": "apac",
+        "posted_date": "2026-11-20",
+    }
+    mock = transport(
+        lambda _: httpx.Response(
+            200,
+            json={
+                "jobs": [
+                    base,
+                    base
+                    | {"id": "003", "apply_url": "https://jobs.example.com/003", "eligibility": "worldwide"},
+                    base | {"eligibility": "us-only"},
+                    base | {"posted_date": None, "first_seen_at": "2026-11-20T06:00:00Z"},
+                    base | {"posted_date": "2026-08-20"},
+                ]
+            },
+        )
+    )
+    jobs = await FeedSource("india-remote", transport=mock, clock=clock).fetch(
+        SearchQuery(countries=("IN",), hours_old=36)
+    )
+    assert [str(job.url) for job in jobs] == ["https://jobs.example.com/002", "https://jobs.example.com/003"]
+    assert jobs[0].remote_countries == {"IN"}
+    assert jobs[1].is_remote_anywhere
+    assert all(job.employer_posted_at is None and not job.description_complete for job in jobs)
+
+
+async def test_new_grad_imports_only_active_visible_recent_jobs() -> None:
+    active = {
+        "id": "job-1",
+        "title": "Software Engineer I",
+        "company_name": "Acme",
+        "url": "https://jobs.example.com/001",
+        "locations": ["Toronto, Canada"],
+        "date_posted": EPOCH_NOW - 3600,
+        "active": True,
+        "is_visible": True,
+    }
+    inactive = active | {"id": "job-2", "active": False}
+    hidden = active | {"id": "job-3", "is_visible": False}
+    older = active | {"id": "job-4", "date_posted": EPOCH_NOW - 30 * 86400, "date_updated": EPOCH_NOW}
+    mock = transport(lambda _: httpx.Response(200, json=[active, inactive, hidden, older]))
+    jobs = await FeedSource("new-grad", transport=mock, clock=clock).fetch(
+        SearchQuery(countries=("CA",), hours_old=36)
+    )
+    assert [job.source_job_id for job in jobs] == ["job-1"]
+    assert jobs[0].country_codes == {"CA"} and jobs[0].employment_type is EmploymentType.FULL_TIME
+    assert jobs[0].employer_posted_at is None
+
+
+async def test_curated_feeds_skip_unrelated_markets() -> None:
+    def unexpected(_: httpx.Request) -> httpx.Response:
+        pytest.fail("The feed should not be requested for this country")
+
+    for name, country in (("new-grad", "IN"), ("india-remote", "US")):
+        assert (
+            await FeedSource(name, transport=transport(unexpected)).fetch(SearchQuery(countries=(country,)))
+            == []
+        )
+
+
+async def test_ats_csv_keeps_reported_posting_times_and_parses_quoted_fields() -> None:
+    data = (
+        "uid,company,title,location,workplace,posted_at,first_seen,url\n"
+        '001,Acme,Software Engineer,"Bengaluru, India",hybrid,2026-11-20T08:00:00Z,2026-11-20,https://jobs.example.com/001\n'
+        "002,Acme,Data Engineer,India,remote,,2026-11-20,https://jobs.example.com/002\n"
+    )
+    jobs = await FeedSource(
+        "ats-new", transport=transport(lambda _: httpx.Response(200, text=data)), clock=clock
+    ).fetch(SearchQuery(hours_old=36))
+    assert [job.source_job_id for job in jobs] == ["001"]
+    assert jobs[0].remote_type is RemoteType.HYBRID
+    assert jobs[0].location_text == "Bengaluru, India"
+    assert jobs[0].posted_at is not None

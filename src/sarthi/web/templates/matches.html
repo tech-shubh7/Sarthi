@@ -2,11 +2,15 @@
 {% from "_macros.html" import icon, label, score, job_link, pager, empty, choose, filter_script %}
 {% block title %}Matches · Sarthi{% endblock %}
 {% block main %}
-<header class="page-head">
+<header class="page-head" data-matches-revision="{{ revision }}">
+<script src="{{ asset('matches-live.js') }}" defer></script>
   <div>
     <p class="eyebrow">{% if recent_hours %}Last {{ recent_hours }} hours{% elif days == 0 %}Published today{% else %}Last {{ days }} days{% endif %}</p>
     <h1>Matches</h1>
     <p class="lede">Jobs that fit your profile. Answer them here or in Telegram.</p>
+    <p><a class="button quiet" href="/matches?today=found&amp;answer=any&amp;sort=found{% if source %}&amp;source={{ source|urlencode }}{% endif %}">All matches found today</a>
+      <a class="button quiet" href="{{ listings_href }}">View {% if source %}{{ source.split(':')[-1] }} {% endif %}listings</a>
+      <a class="button quiet" href="/matches/hiring-posts">LinkedIn hiring posts</a></p>
     <p class="hint">{{ '{:,}'.format(discovery.found) }} found in the last hour{% if discovery.active_checks %} · {{ discovery.active_checks }} source checks pending or running{% elif discovery.last_ok_at %} · Last successful check {{ ago(discovery.last_ok_at) }}{% endif %}</p>
   </div>
   {% if can_edit %}
@@ -33,13 +37,14 @@
 <form class="filters card" method="get" action="/matches" role="search">
   <input type="hidden" name="show" value="{{ show }}">
   <label class="filter grow"><span>Role or company</span>
-    <span class="search-box">{{ icon('search') }}<input type="search" name="q" value="{{ q }}" placeholder="Search roles or companies" maxlength="80"></span></label>
+    <span class="search-box">{{ icon('search') }}<input type="search" name="q" value="{{ q }}" placeholder="Role or company keywords" maxlength="80"></span></label>
   {{ choose('answer', 'Your answer', answers.items(), answer) }}
   {{ choose('source', 'Source', sources, source, 'All sources') }}
+  {{ choose('today', 'Date', [('found', 'Found today'), ('posted', 'Posted today')], today, 'Discovery window') }}
   {{ choose('sort', 'Sort', sorts.items(), sort) }}
   <div class="filter-actions">
-    <button class="button" type="submit">Search</button>
-    {% if q or source or answer != 'todo' %}<a class="button quiet" href="/matches?show={{ show }}">Clear</a>{% endif %}
+    <button class="button" type="submit">Filter matches</button>
+    {% if q or source or today or answer != 'todo' %}<a class="button quiet" href="/matches?show={{ show }}">Clear</a>{% endif %}
   </div>
 </form>
 {{ filter_script() }}
@@ -51,8 +56,16 @@
   <tbody>
   {% for r in rows %}
     <tr id="job-{{ r.job_id }}">
-      <td data-label="Match">{{ score(r.score, r.ai_used) }}</td>
-      <td>{{ job_link(r.title, r.url) }}<span class="job-sub">{{ r.company }}</span>
+      <td data-label="Match">{% if r.title_only %}<span class="chip">Title only</span>{% else %}{{ score(r.score, r.ai_used) }}{% endif %}</td>
+      <td>{{ job_link(r.title, r.url) }}<span class="job-sub">{{ r.company }}</span><a class="job-sub" href="/jobs/{{ r.job_id }}/description">Read description</a>
+        {% if r.resume or r.letter %}
+        <div class="row-actions">
+          {% if r.resume %}<a class="button small ghost" href="/applications/{{ r.job_id }}/resume.pdf" target="_blank" rel="noopener noreferrer">Resume</a>{% endif %}
+          {% if r.letter %}<a class="button small ghost" href="/applications/{{ r.job_id }}/cover-letter.pdf" target="_blank" rel="noopener noreferrer">Cover letter</a>{% endif %}
+        </div>
+        {% endif %}
+        {% if r.pay_unverified %}<span class="chip">Pay unverified</span>{% endif %}
+        {% if r.title_only %}<span class="job-sub">Description unavailable</span>{% endif %}
         {% if r.reasons or r.notes %}<details class="match-evidence">
           <summary>Why it matched</summary>
           <ul>{% for fact in r.reasons %}<li>{{ fact }}</li>{% endfor %}{% for note in r.notes %}<li>{{ note }}</li>{% endfor %}</ul>
@@ -84,6 +97,8 @@
 <p class="hint">Scores with a dashed border were only compared on keywords: the AI has not read that job yet.</p>
 {% elif q %}
 {{ empty('Nothing matches "' ~ q ~ '"', 'Try a shorter word, or another tab.') }}
+{% elif today %}
+{{ empty('No matches for this date filter', 'Choose Discovery window or change Your answer to Everything.') }}
 {% else %}
 {{ empty('No recent matches yet' if recent_hours else 'No employer-verified matches today' if days == 0 else 'No matches in the last ' ~ days ~ ' days', 'Sarthi keeps looking. Strong matches also arrive in Telegram the moment they are found.') }}
 {% endif %}

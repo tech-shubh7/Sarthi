@@ -212,3 +212,68 @@ def test_invalid_snapshot_source_name_keeps_the_custom_category() -> None:
     posting = row_to_posting(row(1, "Backend Engineer", ats_type="invalid\nname", days_ago=None))
     assert posting is not None
     assert posting.source == "custom"
+
+
+async def test_search_includes_later_roles_and_developer_synonym(snapshot: Any, clock: FakeClock) -> None:
+    path = snapshot([row(1, "Software Developer"), row(2, "Accountant")])
+    transport, _ = manifest("v1")
+    source = CatalogSource(path, "https://m.example/m.json", transport=transport, clock=clock)
+    roles = (*(f"Unrelated {i}" for i in range(8)), "Software Engineer")
+    jobs = await source.fetch(SearchQuery(roles=roles, countries=("IN",)))
+    assert [job.source_job_id for job in jobs] == ["1"]
+
+
+async def test_software_engineer_search_includes_common_employer_titles(
+    snapshot: Any, clock: FakeClock
+) -> None:
+    path = snapshot(
+        [row(1, "SDE I"), row(2, "SWE II"), row(3, "Software Development Engineer"), row(4, "SDET")]
+    )
+    transport, _ = manifest("v1")
+    source = CatalogSource(path, "https://m.example/m.json", transport=transport, clock=clock)
+    jobs = await source.fetch(SearchQuery(roles=("Software Engineer",), countries=("IN",)))
+    assert {job.source_job_id for job in jobs} == {"1", "2", "3"}
+
+
+async def test_catalog_restarts_scan_on_etag_change(
+    clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sarthi.sources.catalog import SnapshotChangedError  # noqa: PLC0415
+
+    transport, calls = manifest("first", "next")
+    urls = []
+
+    async def scan(_sql: str, params: list[Any]) -> list[dict[str, Any]]:
+        urls.append(params[0])
+        if len(urls) == 1:
+            raise SnapshotChangedError("the upstream snapshot changed")
+        return [row(1, "Backend Engineer", days_ago=None)]
+
+    monkeypatch.setattr("sarthi.sources.catalog._run", scan)
+    source = CatalogSource(transport=transport, clock=clock)
+    assert len(await source.fetch(QUERY)) == 1
+    assert calls[0] == 2
+    assert urls[0] != urls[1]
+    assert all("?snapshot=" in url for url in urls)
+
+
+async def test_early_career_catalog_finds_split_roles_with_word_boundaries(
+    snapshot: Any, clock: FakeClock
+) -> None:
+    path = snapshot(
+        [
+            row(1, "Engineer I - Software"),
+            row(2, "Software Graduate Engineer"),
+            row(3, "Maintenance Engineer"),
+            row(4, "Generative AI Engineer"),
+            row(5, "Engineer - Backend AI"),
+        ]
+    )
+    transport, _ = manifest("v1")
+    query = SearchQuery(
+        roles=("Software Engineer", "AI Engineer", "Backend AI Engineer"),
+        countries=("IN",),
+        experience_years=1,
+    )
+    jobs = await CatalogSource(path, transport=transport, clock=clock).fetch(query)
+    assert {j.source_job_id for j in jobs} == {"1", "2", "4", "5"}

@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from "_macros.html" import choose, empty, filter_script, head, job_link, pager %}
+{% block title %}Recent listings · Sarthi{% endblock %}
+{% block main %}
+{% set window = 'Last ' ~ recent_hours ~ ' hours' if recent_hours else ('Today' if days == 0 else 'Last ' ~ days ~ ' days') %}
+{{ head('Recent listings', window ~ ' · Open listings Sarthi found, including ones filtered from Matches.') }}
+<form class="filters card" method="get" action="/sources/listings">
+  {{ choose('source', 'Source', sources, source, 'All sources') }}
+  <div class="filter-actions">
+    <button class="button" type="submit">Filter</button>
+    <a class="button quiet" href="{{ matches_href }}">View matches</a>
+  </div>
+</form>
+{{ filter_script() }}
+{% if rows %}
+<div class="card table-card">
+<table class="table">
+  <thead><tr><th>Role</th><th>Posted</th><th>Found</th><th>Source</th><th>Match result</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr id="job-{{ r.job_id }}">
+      <td>{{ job_link(r.title, r.url) }}<span class="job-sub">{{ r.company }}</span><a class="job-sub" href="/jobs/{{ r.job_id }}/description">Read description</a></td>
+      <td data-label="Posted" class="faint">{{ calendar_date(r.posted_at) if r.posted_at else 'Date unavailable' }}</td>
+      <td data-label="Found" class="faint">{{ ago(r.first_seen_at) }}</td>
+      <td data-label="Source"><span class="chip">{{ r.source.split(':')[-1] }}</span></td>
+      <td data-label="Match result">
+        {% if r.decision == 'alert' %}<span class="pill ok">Strong match</span>
+        {% elif r.decision == 'digest' %}<span class="pill info">Fair match</span>
+        {% elif r.decision == 'hide' %}<span class="pill warn">Filtered out</span>
+        {% if r.hidden_because %}<span class="job-sub">{{ r.hidden_because }}</span>{% endif %}
+        {% else %}<span class="pill info">Not scored</span>
+        {% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{{ pager(page, pages, total, size, link_page) }}
+</div>
+{% else %}
+{{ empty('No recent listings', 'Check the Source readers page for the most recent check.') }}
+{% endif %}
+{% endblock %}

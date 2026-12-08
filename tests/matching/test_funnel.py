@@ -66,11 +66,22 @@ async def test_ineligible_jobs_never_reach_the_ai() -> None:
     assert (result.decision, result.score, ai.calls) == (Decision.HIDE, 0, 0)
 
 
-async def test_unverified_pay_waits_for_review_without_spending_ai_quota() -> None:
-    ai = FakeAi(AiScore(99, 1.0))
+@pytest.mark.parametrize(
+    ("ai_score", "decision", "rule"),
+    [
+        (99, Decision.ALERT, "salary_unverified"),
+        (60, Decision.DIGEST, "fair"),
+        (40, Decision.HIDE, "weak"),
+    ],
+)
+async def test_unverified_pay_leaves_the_fit_score_in_charge(
+    ai_score: int, decision: Decision, rule: str
+) -> None:
+    ai = FakeAi(AiScore(ai_score, 1.0))
     profile = make_profile(min_salary={"currency": "INR", "minimum": 500_000})
     result = await evaluate(make_job(salary=None), profile, NOW, ai=ai)
-    assert (result.decision, result.outcome.rule, ai.calls) == (Decision.DIGEST, "salary_unverified", 0)
+    assert (result.score, result.decision, result.outcome.rule, ai.calls) == (ai_score, decision, rule, 1)
+    assert any("Pay is unverified" in note for note in result.notes)
 
 
 async def test_weak_free_score_never_reaches_the_ai() -> None:
@@ -248,3 +259,28 @@ async def test_stored_feed_excerpt_only_becomes_read_after_full_text_is_fetched(
     job_store.set_full_text(job_id, posting.description + " Requires 7 years of work experience.")
     await match.handle(TaskRecord(1, "match", job_id, {}, 1))
     assert match.matches.get(job_id).decision == "hide"
+
+
+@pytest.mark.parametrize(
+    ("title", "complete", "accepted"),
+    [
+        ("Associate Engineer", True, True),
+        ("Associate Engineer", False, False),
+        ("Associate Analyst", True, False),
+        ("Engineer", True, False),
+    ],
+)
+async def test_generic_junior_title_requires_role_and_skill_evidence(
+    title: str, complete: bool, accepted: bool
+) -> None:
+    profile = make_profile(keywords=["Docker", "microservices"], years_experience=1)
+    ai = FakeAi(AiScore(99, 1.0))
+    job = make_job(
+        title=title,
+        description=("Develop internal tools in Docker and help maintain microservices. " * 6),
+        description_complete=complete,
+    )
+    result = await evaluate(job, profile, NOW, ai=ai)
+    assert result.decision is (Decision.DIGEST if accepted else Decision.HIDE)
+    assert result.outcome.rule == ("role_review" if accepted else "not_relevant")
+    assert ai.calls == 0

@@ -30,10 +30,19 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from sarthi import __version__
 from sarthi.clock import Clock, local_day_start, utcnow
 from sarthi.db.application_dashboard import ApplicationDashboard, ApplicationFilters, ApplicationView
+from sarthi.db.chat import ChatStore
 from sarthi.db.dashboard import DashboardQueries
 from sarthi.db.documents import DocumentStore
 from sarthi.db.inbox import InboxQueries
+from sarthi.db.jobs import JobStore
 from sarthi.db.notices import NoticeStore
+from sarthi.profile.hiring_posts import (
+    NATIVE_POSTS_KEY,
+    REVIEWED_POSTS_KEY,
+    WINDOW_DAYS,
+    reviewed_posts,
+    searches,
+)
 from sarthi.profile.models import DEFAULT_JOB_AGE_DAYS, RECENT_DISCOVERY_HOURS, Profile, match_version
 from sarthi.profile.store import load_profile, profile_path
 from sarthi.web.actions import DashboardActions
@@ -117,7 +126,7 @@ DONE = {
     "matching_queued": "Eligible matches are queued. Follow their progress in Applications.",
     "matching_manual": "These applications need to be submitted on the employer's site.",
     "matching_empty": "No new eligible matches are ready to queue at your current threshold.",
-    "sources_checking": "Source checks queued. Reload this page to see their results.",
+    "sources_checking": "Source checks queued. Matches updates as results arrive.",
     "sources_waiting": "No source is due. Checks already in progress or on cooldown will run in turn.",
     "login": "Opening the login page in a window on this computer (in Docker its link shows at the top of "
     "this page). Log in, then close the window; Sarthi checks the login. It never sees your password.",
@@ -318,6 +327,31 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
         )
         return page(request, "overview.html", "overview", start=start)
 
+    def source_choices(current: DashboardQueries, since: datetime, source: str) -> list[str]:
+        choices = current.match_sources(since, include_filtered=True)
+        if source and source not in choices and site_map.reader(source, {r.name for r in queries.sources()}):
+            return sorted([*choices, source])
+        return choices
+
+    @app.get("/jobs/{job_id}/description", response_class=HTMLResponse)
+    async def job_description(request: Request, job_id: str) -> HTMLResponse:
+        jobs = JobStore(conn)
+        job = jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, "Job unavailable")
+        return page(
+            request,
+            "job_description.html",
+            "matches",
+            crumb="Job description",
+            job=job,
+            description=jobs.full_text(job_id) or job.description,
+        )
+
+    @app.get("/matches/revision")
+    async def matches_revision() -> dict[str, str]:
+        return {"revision": queries.matches_revision()}
+
     @app.get("/matches", response_class=HTMLResponse)
     async def matches(  # noqa: PLR0913, PLR0917  (one query parameter per filter)
         request: Request,
@@ -326,6 +360,7 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
         sort: str = "",
         answer: str = "todo",
         source: str = "",
+        today: str = "",
         page_no: int = Query(1, alias="page"),
     ) -> HTMLResponse:
         show = show if show in DECISIONS else "all"
@@ -333,20 +368,23 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
         q = q.strip()[:80]
         now = clock()
         since, days, recent = match_window(now)
+        today = today if today in {"found", "posted"} else ""
+        date_filter = (today, local_day_start(now)) if today else None
         sort = sort if sort in MATCH_SORTS else ("found" if recent or days == 0 else "score")
         current = DashboardQueries(conn, match_version=current_match_version())
-        sources = current.match_sources(since)
+        sources = source_choices(current, since, source)
         source = source if source in sources else ""
         counts = {
-            key: current.count_matches(kinds, since, q, answer, source) for key, kinds in DECISIONS.items()
+            key: current.count_matches(kinds, since, q, answer, source, date_filter=date_filter)
+            for key, kinds in DECISIONS.items()
         }
         total = counts[show]
         number, pages = _page(page_no, total)
         rows = current.matches(
             DECISIONS[show], since, PAGE_SIZE, offset=(number - 1) * PAGE_SIZE, query=q, sort=sort,
-            answer=answer, source=source,
+            answer=answer, source=source, date_filter=date_filter,
         )  # fmt: skip
-        kept = {"q": q, "answer": answer, "source": source}
+        kept = {"q": q, "answer": answer, "source": source, "today": today}
 
         def link(show: str = show, page: int = number) -> str:
             filters = {key: value for key, value in kept.items() if value}
@@ -356,11 +394,48 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
             request, "matches.html", "matches", rows=rows, show=show, q=q, counts=counts, days=days,
             recent_hours=RECENT_DISCOVERY_HOURS if recent else 0,
             discovery=current.discovery_activity(now - timedelta(hours=1)),
-            sort=sort, sorts=MATCH_SORTS, answer=answer, answers=MATCH_ANSWERS, source=source,
+            revision=current.matches_revision(),
+            today=today, sort=sort, sorts=MATCH_SORTS, answer=answer, answers=MATCH_ANSWERS, source=source,
             sources=[(s, s.split(":")[-1]) for s in sources],
+            listings_href="/sources/listings" + ("?" + urlencode({"source": source}) if source else ""),
             page=number, pages=pages, total=total, size=PAGE_SIZE, link=link,
             link_page=lambda n: link(page=n),
         )  # fmt: skip
+
+    @app.get("/matches/hiring-posts", response_class=HTMLResponse)
+    async def hiring_posts(request: Request, search: bool = False) -> HTMLResponse:
+        return await render_hiring_posts(request, search=search)
+
+    async def render_hiring_posts(request: Request, search: bool = False, note: str = "") -> HTMLResponse:
+        profile = dashboard_profile()
+        options = searches(profile)
+        saved = reviewed_posts(ChatStore(conn).get_state(REVIEWED_POSTS_KEY))
+        posts, failures = (
+            await actions.search_public_hiring_posts(profile, options)
+            if search and profile and actions
+            else ([], 0)
+        )
+        native = reviewed_posts(ChatStore(conn).get_state(NATIVE_POSTS_KEY))
+        saved_keys = {post.key for post in (*saved, *native)}
+        return page(
+            request,
+            "hiring_posts.html",
+            "matches",
+            options=options,
+            posts=[post for post in posts if post.key not in saved_keys],
+            saved=saved,
+            native=native,
+            search_note=note,
+            searched=search and actions is not None,
+            failures=failures,
+            days=WINDOW_DAYS,
+        )
+
+    @app.post("/matches/hiring-posts/search", response_model=None)
+    async def search_linkedin_native(request: Request) -> Response:
+        controls, _ = await checked_form(request)
+        note = await controls.search_linkedin_posts()
+        return await render_hiring_posts(request, note=note)
 
     def list_view(found: ApplicationPage, q: str, site: str, sort: str, asked: int) -> dict[str, Any]:
         """One Applications list page: its rows after search, site and sort, and its pages."""
@@ -421,6 +496,29 @@ def create_app(  # noqa: PLR0915  (one route per page and action)
     @app.get("/sources", response_model=None)
     async def sources_home(request: Request) -> Response:
         return moved(request, "/sources/readers")
+
+    @app.get("/sources/listings", response_class=HTMLResponse)
+    async def source_listings(
+        request: Request, source: str = "", page_no: int = Query(1, alias="page")
+    ) -> HTMLResponse:
+        since, days, recent = match_window(clock())
+        current = DashboardQueries(conn, match_version=current_match_version())
+        sources = source_choices(current, since, source)
+        source = source if source in sources else ""
+        total = current.count_listings(since, source)
+        number, pages = _page(page_no, total)
+        rows = current.listings(since, source, PAGE_SIZE, offset=(number - 1) * PAGE_SIZE)
+
+        def link_page(n: int) -> str:
+            return "/sources/listings?" + urlencode({"source": source, "page": n})
+
+        return page(
+            request, "sources/listings.html", "sources", "listings", rows=rows, source=source,
+            sources=[(s, s.split(":")[-1]) for s in sources], days=days,
+            matches_href="/matches?" + urlencode({"source": source, "answer": "any"}),
+            recent_hours=RECENT_DISCOVERY_HOURS if recent else 0,
+            page=number, pages=pages, total=total, size=PAGE_SIZE, link_page=link_page,
+        )  # fmt: skip
 
     @app.get("/sources/{section}", response_class=HTMLResponse)
     async def sources(request: Request, section: str, page_no: int = Query(1, alias="page")) -> HTMLResponse:

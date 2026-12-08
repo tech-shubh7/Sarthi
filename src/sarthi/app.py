@@ -54,12 +54,14 @@ from sarthi.db.replies import ReplyStore
 from sarthi.db.source_state import SourceStateStore
 from sarthi.db.tasks import TaskRecord, TaskStore
 from sarthi.documents.handler import DocumentMaker
+from sarthi.jobs.eligibility import requires_graduation_cohort
 from sarthi.jobs.models import JobPosting
 from sarthi.matching.decide import Thresholds
 from sarthi.matching.handler import LOGIC_VERSION, Matcher, match_version
 from sarthi.matching.learning import RECENT as LEARN_FROM
 from sarthi.matching.learning import learned_thresholds
 from sarthi.matching.rules import check_rules
+from sarthi.profile.hiring_posts import NATIVE_POSTS_KEY, REVIEWED_POSTS_KEY, HiringPost, PostSearch
 from sarthi.profile.master import load_master, master_path
 from sarthi.profile.models import DEFAULT_JOB_AGE_DAYS, Profile
 from sarthi.profile.original import keep_original
@@ -70,13 +72,19 @@ from sarthi.queue import names
 from sarthi.queue.tasks import PermanentError, Priority, RetryableError, TaskQueue
 from sarthi.queue.worker import Handler, Worker
 from sarthi.sources.aggregators import AdzunaSource, JoobleSource
+from sarthi.sources.amd import AmdSource
 from sarthi.sources.base import Source
-from sarthi.sources.catalog import CatalogSource
+from sarthi.sources.catalog import DARWINBOX_SNAPSHOT, CatalogSource
+from sarthi.sources.ericsson import MICROSOFT, NVIDIA, EightfoldCareerSource, EricssonSource
 from sarthi.sources.fill import TextFiller
 from sarthi.sources.fulltext import Fetcher
+from sarthi.sources.idealist import IdealistSource
 from sarthi.sources.ingest import Ingestor
-from sarthi.sources.schedule import SourceScheduler, plan_sources
+from sarthi.sources.linkedin_native import NativeSearchError, native_posts, stored_rows
+from sarthi.sources.linkedin_posts import search_posts
+from sarthi.sources.schedule import SourceScheduler, matched_company_boards, plan_sources
 from sarthi.sources.sites import CATALOG, career_systems, reader_of
+from sarthi.sources.startup_jobs import StartupJobs
 from sarthi.tracking.account import MailSetup, current_mailbox, current_setup, save_setup, saved_setup
 from sarthi.tracking.handler import STATUS_KEY as MAIL_STATUS_KEY
 from sarthi.tracking.handler import Mailbox, ReplyTracker
@@ -106,6 +114,25 @@ SNIPPET_CHARS = 300  # a saved description this short is a title and a line: its
 # and jobs it sent before 2026-11-30 were saved as complete).
 CUT_SOURCES = frozenset({"freehire"})
 CUT_TEXT_CHARS = 1_500
+# Company slugs verified against the ATS-Scrapers employer catalog and public boards.
+INDIA_CAREER_BOARDS = (
+    "lever/meesho",
+    "greenhouse/rubrik",
+    "greenhouse/druva",
+    "greenhouse/stripe",
+    "greenhouse/inmobi",
+    "greenhouse/deliveroo",
+    "greenhouse/ethoslife",
+    "greenhouse/gitlab",
+    "greenhouse/coinbase",
+    "smartrecruiters/freshworks",
+    "smartrecruiters/MicroStrategy1",
+    "turbohire/tatamotors",
+    "https://bigohtech.keka.com/careers",
+    "https://seventhtriangle.keka.com/careers",
+    "https://astpl.keka.com/careers",
+    "https://hyprix.zohorecruit.in/jobs/Careers",
+)
 TICK_SECONDS = 60
 PAIR_CHECK_S = 3.0
 PAIR_RETRY_S = 30.0
@@ -155,11 +182,46 @@ class WebActions:
         for job_id in recent:
             task = self._app.rematch_task(job_id, verify_date=profile.preferences.today_only)
             self._app.queue.enqueue(task, job_id, priority=Priority.BACKGROUND)
+        self._app.queue_pending_title_matches(profile)
         return len(recent)
 
     def check_sources(self) -> int:
         """Request an earlier check for healthy sources that are off cooldown."""
-        return self._app.sources.tick(early=True)
+        return self._app.sources.tick(early=True, full_window=True)
+
+    async def search_public_hiring_posts(
+        self, profile: Profile, options: list[PostSearch]
+    ) -> tuple[list[HiringPost], int]:
+        """Read the public index for roles from the current profile."""
+        return await search_posts(profile, self._app.clock(), options)
+
+    async def search_linkedin_posts(self) -> str:
+        """Search the normal LinkedIn Posts interface in the saved browser session."""
+        profile = self.profile()
+        if profile is None or not profile.preferences.roles:
+            return "Add target roles to your profile before searching."
+        engine = self._app.applier.engine
+        if engine.busy or self._app.window_open():
+            return "Sarthi's browser is busy. Run the search after the current browser task finishes."
+        try:
+            async with asyncio.timeout(100), engine.reading_page() as page:
+                verification = await page.context.new_page()
+                try:
+                    found = await native_posts(page, verification, profile, self._app.clock())
+                finally:
+                    await verification.close()
+        except NativeSearchError as error:
+            return str(error)
+        except TimeoutError:
+            return "LinkedIn took too long to finish loading Posts."
+        except Exception as error:
+            log.exception("LinkedIn Posts search did not finish")
+            return f"LinkedIn Posts search stopped ({type(error).__name__})."
+        chats = self._app.bot.chats
+        snapshot = stored_rows(chats.get_state(REVIEWED_POSTS_KEY), found)
+        chats.set_state(NATIVE_POSTS_KEY, snapshot)
+        count = len(json.loads(snapshot))
+        return f"{count} additional posts matched your experience and role filters."
 
     def resume_text(self, data: bytes) -> str:
         """The uploaded resume's text; ``ValueError`` with the reason when it cannot be read."""
@@ -180,6 +242,7 @@ class WebActions:
             auto_daily_limit=auto.settings.daily_limit,
             auto_boards=self._app.applier.allow_board_automation and auto.boards(),
             board_automation=self._app.applier.allow_board_automation,
+            allow_undisclosed_pay=auto.settings.allow_undisclosed_pay,
         )
 
     def set_paused(self, paused: bool) -> None:
@@ -205,13 +268,16 @@ class WebActions:
         if profile is None or line is None:
             return MatchBatch()
         candidates = bot.matches.auto_apply_candidates(
-            match_version(profile), profile.preferences.job_cutoff(self._app.clock()), line
+            match_version(profile),
+            profile.preferences.job_cutoff(self._app.clock()),
+            line,
+            include_unverified_pay=bot.auto.settings.allow_undisclosed_pay,
         )
         scheduled = manual = 0
         for job_id in candidates:
             job = bot.jobs.get(job_id)
             match = bot.matches.get(job_id)
-            if job is None or match is None or bot.chats.is_auto(job_id):
+            if job is None or match is None or not bot.auto.qualifies(match) or bot.chats.is_auto(job_id):
                 continue
             role = bot.jobs.role_key_of(job_id)
             if role and self._app.applier.applications.sent_for_role(role, job_id):
@@ -520,7 +586,7 @@ class App:
             self.bot.chats.set_state(ALIVE_KEY, to_iso(self.clock()))
             await self.applier.engine.close_idle()  # forms nobody approved in time
             self.drop_closed_forms()
-            if self.sources.tick(early=first):
+            if self.sources.tick(early=first, full_window=first):
                 worker.wake()
             first = False
             await asyncio.sleep(TICK_SECONDS)
@@ -542,18 +608,36 @@ class App:
     def rematch_after_upgrade(self) -> int:
         """Redo recent matches once when the matching logic changed. Returns how many were queued."""
         chats, jobs = self.bot.chats, self.bot.jobs
-        if chats.get_state(MATCH_LOGIC_KEY) == LOGIC_VERSION:
+        previous_logic = chats.get_state(MATCH_LOGIC_KEY)
+        if previous_logic == LOGIC_VERSION:
             return 0
         profile = self.sources.profile()
         now = self.clock()
         cutoff = (
             profile.preferences.job_cutoff(now) if profile else now - timedelta(days=DEFAULT_JOB_AGE_DAYS)
         )
-        ids = jobs.ids_recent_since(cutoff)
-        verify_date = profile is not None and profile.preferences.today_only
-        for job_id in ids:
-            task = self.rematch_task(job_id, verify_date=verify_date)
-            self.queue.enqueue(task, job_id, priority=Priority.NORMAL)
+        if profile is not None and previous_logic in {
+            "17-explicit-zero-experience",
+            "18-role-review",
+            "19-unknown-seniority",
+            "20-source-date-scoring",
+        }:
+            ids = self.bot.matches.upgrade_role_review(
+                f"{profile.version}.{previous_logic}",
+                match_version(profile),
+                cutoff,
+                role_review=previous_logic == "17-explicit-zero-experience",
+                seniority_review=previous_logic in {"17-explicit-zero-experience", "18-role-review"},
+                experience_review=True,
+            )
+            for job_id in ids:
+                self.queue.enqueue(names.MATCH, job_id, priority=Priority.NORMAL)
+        else:
+            ids = jobs.ids_recent_since(cutoff)
+            verify_date = profile is not None and profile.preferences.today_only
+            for job_id in ids:
+                task = self.rematch_task(job_id, verify_date=verify_date)
+                self.queue.enqueue(task, job_id, priority=Priority.NORMAL)
         chats.set_state(MATCH_LOGIC_KEY, LOGIC_VERSION)
         log.info("matching logic changed: %d recent job(s) queued to be matched again", len(ids))
         return len(ids)
@@ -577,11 +661,26 @@ class App:
         minimum = CUT_TEXT_CHARS if job.source in CUT_SOURCES else SNIPPET_CHARS
         return names.MATCH if len(text) >= minimum else names.FILL_TEXT
 
+    def queue_pending_title_matches(self, profile: Profile) -> None:
+        """Give titles already waiting for a description a chance to match."""
+        prefs = profile.preferences
+        cutoff = prefs.job_cutoff(self.clock())
+        for job_id, job in self.bot.jobs.unmatched_description_fetches(cutoff, match_version(profile)):
+            if not job.title_only:
+                continue
+            if prefs.today_only and job.employer_posted_at is None:
+                continue
+            if prefs.recent_discovery and job.posted_at is None:
+                continue
+            self.queue.enqueue(names.MATCH, job_id, priority=Priority.FRESH_JOB)
+
     async def run(self) -> None:
         """Run the bot, the source scheduler and the worker until cancelled."""
         self.queue.reclaim_stuck(everything=True)  # this process owns the database: none is running yet
         self.drop_closed_forms()  # no filled page survives a restart
         self.rematch_after_upgrade()
+        if (profile := self.sources.profile()) is not None:
+            self.queue_pending_title_matches(profile)
         self.schedule_digest()
         self.tracker.schedule()
         self.tracker.schedule_quiet()
@@ -1003,7 +1102,11 @@ def _browser_ai(client: AiClient) -> Any:
 
 def aggregator_sources(settings: Settings) -> list[Source]:
     """Role searches beyond the job boards: the company-board snapshot, and Adzuna and Jooble when keyed."""
-    found: list[Source] = [CatalogSource()] if settings.catalog else []
+    found: list[Source] = (
+        [CatalogSource(separate_darwinbox=True), CatalogSource(DARWINBOX_SNAPSHOT)]
+        if settings.catalog
+        else []
+    )
     if settings.adzuna_app_id and settings.adzuna_app_key is not None:
         found.append(AdzunaSource(settings.adzuna_app_id, settings.adzuna_app_key))
     if settings.jooble_api_key is not None:
@@ -1114,6 +1217,7 @@ def build(settings: Settings, clock: Clock = utcnow) -> App:  # noqa: PLR0915 (a
             daily_limit=settings.auto_apply_daily_limit,
             wait_s=settings.auto_apply_wait_minutes * 60,
             job_boards=settings.auto_apply_job_boards,
+            allow_undisclosed_pay=settings.auto_apply_allow_undisclosed_pay,
             taps_send=settings.auto_apply_taps_send,
         ),
         notices=NoticeStore(conn, clock=clock),
@@ -1137,9 +1241,24 @@ def build(settings: Settings, clock: Clock = utcnow) -> App:  # noqa: PLR0915 (a
         learned=learned,
         clock=clock,
     )
+    direct_companies = list(settings.watch_companies)
+    current = profile()
+    watch_india = (
+        settings.india_career_boards and current is not None and "IN" in current.preferences.work_countries
+    )
+    if watch_india:
+        direct_companies.extend(INDIA_CAREER_BOARDS)
+    if settings.catalog and settings.matched_company_limit and current is not None:
+        links = matches.career_links(match_version(current), clock() - timedelta(days=30))
+        direct_companies.extend(matched_company_boards(links, settings.matched_company_limit))
+    india_searches: list[Source] = []
+    if watch_india:
+        india_searches.extend(
+            (EricssonSource(), AmdSource(), EightfoldCareerSource(MICROSOFT), EightfoldCareerSource(NVIDIA))
+        )
     planned = plan_sources(
         settings.job_boards,
-        settings.watch_companies,
+        direct_companies,
         timedelta(minutes=settings.boards_every_minutes),
         timedelta(minutes=settings.companies_every_minutes),
         feeds=settings.feeds,
@@ -1147,7 +1266,14 @@ def build(settings: Settings, clock: Clock = utcnow) -> App:  # noqa: PLR0915 (a
         freehire=settings.freehire,
         freehire_sources=settings.freehire_sources,
         jobgether=settings.jobgether,
-        searches=aggregator_sources(settings),
+        amazon_jobs=settings.amazon_jobs,
+        shine=settings.shine,
+        searches=[
+            *aggregator_sources(settings),
+            *([StartupJobs()] if settings.startup_jobs else []),
+            *([IdealistSource()] if settings.idealist else []),
+            *india_searches,
+        ],
     )
     ingestor = Ingestor(jobs, queue, states, fill_text=settings.fill_text)
     sources = SourceScheduler(planned, ingestor, states, queue, profile, clock=clock)
@@ -1185,7 +1311,7 @@ def build(settings: Settings, clock: Clock = utcnow) -> App:  # noqa: PLR0915 (a
         chats=chats,
     )
 
-    def auto_hold_reason(job_id: str, current: Profile) -> str | None:
+    def auto_hold_reason(job_id: str, current: Profile) -> str | None:  # noqa: PLR0911
         job = jobs.get(job_id)
         if job is None:
             return "The listing is unavailable. Review it before applying."
@@ -1198,11 +1324,20 @@ def build(settings: Settings, clock: Clock = utcnow) -> App:  # noqa: PLR0915 (a
         rules = check_rules(job, current, now=now, first_seen_at=first_seen)
         if rules.blockers:
             return f"Held for review after checking the current profile: {rules.blockers[0]}."
-        return {
-            "publication_unverified": "The employer has not confirmed when this listing was published.",
-            "experience_gap": "Could not verify that your experience meets the posting.",
-            "salary_unverified": "The posting does not confirm pay within your preferences.",
-        }.get(rules.review_reason or "")
+        if requires_graduation_cohort(f"{job.title}\n{job.description}"):
+            return "The posting restricts applicants to a graduation cohort. Verify your eligibility."
+        if rules.salary_unverified and not bot.auto.accepts_undisclosed_pay(job, job.description):
+            return "The posting does not confirm pay within your preferences."
+        if rules.publication_unverified and not rules.experience_gap:
+            match = bot.matches.get(job_id)
+            if not (
+                match
+                and match.profile_version == match_version(current)
+                and match.ai_used
+                and match.decision == "alert"
+            ):
+                return "This source-dated listing still needs a full match assessment."
+        return "Could not verify that your experience meets the posting." if rules.experience_gap else None
 
     applier = Applier(
         ApplyEngine(

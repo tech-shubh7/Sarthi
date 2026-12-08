@@ -6,10 +6,12 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from sarthi.clock import local_day_start
 from sarthi.db.answers import AnswerStore
 from sarthi.db.applications import ApplicationStatus, ApplicationStore
 from sarthi.db.chat import ChatStore, JobStatus
 from sarthi.db.dashboard import DashboardQueries
+from sarthi.db.documents import DocumentRecord, DocumentStore
 from sarthi.db.jobs import JobStore
 from sarthi.db.matches import MatchRecord, MatchStore
 from sarthi.db.replies import ReplyRecord, ReplyStore
@@ -20,7 +22,15 @@ from sarthi.web.app import ago, create_app, read_only
 from tests.conftest import FakeClock
 from tests.matching.conftest import make_job
 
-PAGES = ["/", "/matches", "/matches?show=alert", "/matches?show=digest", "/applications", "/sources"]
+PAGES = [
+    "/",
+    "/matches",
+    "/matches?show=alert",
+    "/matches?show=digest",
+    "/applications",
+    "/sources",
+    "/sources/listings",
+]
 
 
 @pytest.fixture
@@ -307,6 +317,37 @@ def test_current_match_revision_controls_the_rows_counts_and_sources(
     assert queries.match_sources(clock() - timedelta(days=7)) == ["greenhouse"]
 
 
+def test_strong_matches_show_an_unverified_pay_warning(
+    client: TestClient, conn: sqlite3.Connection, job_store: JobStore, clock: FakeClock
+) -> None:
+    job_id = job_store.save(make_job(title="Role with undisclosed pay", posted_at=clock())).job_id
+    MatchStore(conn, clock=clock).save(
+        MatchRecord(job_id, "1", 88, "alert", "salary_unverified", None, (), ("Pay is unverified",), True)
+    )
+
+    page = client.get("/matches?show=alert").text
+    assert "Role with undisclosed pay" in page
+    assert '<span class="chip">Pay unverified</span>' in page
+
+
+def test_fair_matches_label_title_only_listings_instead_of_showing_a_score(
+    client: TestClient, conn: sqlite3.Connection, job_store: JobStore, clock: FakeClock
+) -> None:
+    job_id = job_store.save(
+        make_job(title="Backend Engineer with title only", description="", posted_at=clock())
+    ).job_id
+    MatchStore(conn, clock=clock).save(
+        MatchRecord(job_id, "1", 55, "digest", "unread", None, ("Title matches your target role",), (), False)
+    )
+
+    page = client.get("/matches?show=digest").text
+    assert "Backend Engineer with title only" in page
+    assert '<span class="chip">Title only</span>' in page
+    assert "Description unavailable" in page
+    assert ">55<" not in page
+    assert "Backend Engineer with title only" not in client.get("/matches?show=alert").text
+
+
 def test_rediscovered_old_job_is_hidden_from_matches(
     conn: sqlite3.Connection, job_store: JobStore, clock: FakeClock
 ) -> None:
@@ -345,3 +386,134 @@ def test_newly_found_sort_uses_discovery_time_not_publication_or_score(
     page = client.get("/matches?sort=found").text
     assert page.index("Latest discovery") < page.index("First discovery")
     assert "2 found in the last hour" in page
+
+
+def test_shine_source_filter_links_to_shine_when_freehire_found_it_first(
+    client: TestClient, conn: sqlite3.Connection, job_store: JobStore, clock: FakeClock
+) -> None:
+    job = make_job(
+        source="freehire",
+        title="Backend Engineer",
+        url="https://freehire.me/api/v1/go/sample",
+        posted_at=clock(),
+    )
+    first = job_store.save(job)
+    shine_url = "https://www.shine.com/jobs/backend-engineer/acme/501"
+    related = job_store.save(make_job(source="shine", url=shine_url, title=job.title, posted_at=clock()))
+    assert first.job_id == related.job_id and not related.is_new
+    match(conn, clock, first.job_id, 77, "digest")
+
+    page = client.get("/matches?source=shine").text
+    assert '<option value="shine" selected>shine</option>' in page
+    assert 'href="https://shine.com/jobs/backend-engineer/acme/501"' in page
+    assert page.count(f'id="job-{first.job_id}"') == 1
+
+    listings = client.get("/sources/listings?source=shine").text
+    assert 'href="https://shine.com/jobs/backend-engineer/acme/501"' in listings
+    assert listings.count(f'id="job-{first.job_id}"') == 1
+    assert "Fair match" in listings
+
+
+def test_source_listings_show_filtered_and_unscored_jobs(
+    client: TestClient, conn: sqlite3.Connection, job_store: JobStore, clock: FakeClock
+) -> None:
+    def save(title: str, number: int, *, age: int = 0, source: str = "shine") -> str:
+        return job_store.save(
+            make_job(
+                title=title,
+                source=source,
+                url=f"https://jobs.example/{number}",
+                posted_at=clock() - timedelta(days=age),
+            )
+        ).job_id
+
+    hidden = save("Senior Data Engineer", 1)
+    pending = save("Platform Support Associate", 2)
+    save("Month-old Security Analyst", 3, age=30)
+    closed = save("Closed Systems Administrator", 4)
+    save("Other Source Director", 5, source="indeed")
+    job_store.record_availability(closed, closed=True)
+    MatchStore(conn, clock=clock).save(
+        MatchRecord(hidden, "1", 0, "hide", "seniority", "Requires 5 years of experience", (), (), False)
+    )
+
+    response = client.get("/sources/listings?source=shine")
+    assert response.status_code == 200
+    page = response.text
+    assert '<option value="shine" selected>shine</option>' in page
+    assert (
+        f'id="job-{hidden}"' in page and "Requires 5 years of experience" in page and "Filtered out" in page
+    )
+    assert f'id="job-{pending}"' in page and "Not scored" in page
+    assert "Month-old Security Analyst" not in page
+    assert "Closed Systems Administrator" not in page
+    assert "Other Source Director" not in page
+
+    page = client.get("/matches?source=shine").text
+    assert '<option value="shine" selected>shine</option>' in page
+    assert 'href="/sources/listings?source=shine"' in page
+    assert "Senior Data Engineer" not in page
+
+
+def test_today_filters_distinguish_discovery_from_publication(
+    client: TestClient, conn: sqlite3.Connection, job_store: JobStore, clock: FakeClock
+) -> None:
+    yesterday = local_day_start(clock()) - timedelta(seconds=1)
+    found = job_store.save(make_job(title="Yesterday's listing found today", posted_at=yesterday)).job_id
+    posted = job_store.save(
+        make_job(title="Published today", url="https://jobs.example/today", posted_at=clock())
+    ).job_id
+    match(conn, clock, found, 84, "digest")
+    match(conn, clock, posted, 90, "alert")
+    ChatStore(conn, clock=clock).set_job_status(posted, JobStatus.APPLY)
+
+    page = client.get("/matches?today=found&answer=any").text
+    assert f"job-{found}" in page and f"job-{posted}" in page
+    page = client.get("/matches?today=posted&answer=any").text
+    assert f"job-{found}" not in page and f"job-{posted}" in page
+    assert "today=posted" in page
+
+
+def test_search_terms_can_span_company_and_title_in_any_order(
+    client: TestClient, conn: sqlite3.Connection, job_store: JobStore, clock: FakeClock
+) -> None:
+    good = job_store.save(make_job(title="Software Engineer", company="Example Systems", posted_at=clock()))
+    other = job_store.save(
+        make_job(
+            title="Software Engineer",
+            company="Another Inc",
+            url="https://jobs.example/other",
+            posted_at=clock(),
+        )
+    )
+    for job in (good, other):
+        match(conn, clock, job.job_id, 85, "alert")
+
+    page = client.get("/matches", params={"q": "Systems Engineer Software"}).text
+    assert f'id="job-{good.job_id}"' in page
+    assert f'id="job-{other.job_id}"' not in page
+    assert f'id="job-{good.job_id}"' not in client.get("/matches", params={"q": "Systems %"}).text
+
+
+def test_live_revision_updates_when_older_match_is_hidden_or_documents_are_ready(
+    client: TestClient, conn: sqlite3.Connection, job_store: JobStore, clock: FakeClock
+) -> None:
+    older = job_store.save(make_job(title="Older match", posted_at=clock())).job_id
+    match(conn, clock, older, 81, "digest")
+    clock.advance(1)
+    newer = job_store.save(
+        make_job(title="Newer match", url="https://jobs.example/another", posted_at=clock())
+    ).job_id
+    match(conn, clock, newer, 88, "alert")
+    revision = client.get("/matches/revision").json()
+    clock.advance(1)
+    match(conn, clock, older, 20, "hide")
+    next_revision = client.get("/matches/revision").json()
+    assert next_revision != revision
+
+    DocumentStore(conn, clock=clock).save(DocumentRecord(newer, "1", "resume.pdf", "letter.pdf"))
+    assert client.get("/matches/revision").json() != next_revision
+    body = client.get("/matches").text
+    assert f'href="/applications/{newer}/resume.pdf"' in body
+    assert f'href="/applications/{newer}/cover-letter.pdf"' in body
+    assert f'href="/applications/{older}/resume.pdf"' not in body

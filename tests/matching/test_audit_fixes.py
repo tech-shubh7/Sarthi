@@ -10,7 +10,7 @@ from sarthi.clock import local_day_start
 from sarthi.jobs.geo import detect_terms
 from sarthi.jobs.models import JobPosting
 from sarthi.jobs.requirements import min_years_in_title, min_years_required, restore_ranges
-from sarthi.matching.decide import Decision
+from sarthi.matching.decide import Decision, Thresholds
 from sarthi.matching.funnel import UNREAD_SCORE, evaluate
 from sarthi.matching.rules import check_rules
 from sarthi.profile.models import Profile
@@ -31,9 +31,11 @@ class SaysPerfect:
 
 
 @pytest.mark.parametrize("text", ["", "Apply now.", "Backend Engineer at a fintech in Bengaluru. " * 3])
-async def test_a_posting_sarthi_could_not_read_is_never_scored_from_its_title(text: str) -> None:
+async def test_a_relevant_title_is_shown_without_ai_even_when_the_description_is_missing(text: str) -> None:
     ai = SaysPerfect()
-    result = await evaluate(make_job(description=text), make_profile(years_experience=1), NOW, ai=ai)
+    result = await evaluate(
+        make_job(description=text), make_profile(years_experience=1), NOW, Thresholds(hide_below=70), ai=ai
+    )
     assert ai.calls == 0  # the AI would only be judging a title
     assert result.score == UNREAD_SCORE and result.decision is Decision.DIGEST
     assert result.outcome.rule == "unread"
@@ -177,7 +179,7 @@ def test_a_title_still_names_the_kind() -> None:
 def test_listing_preflight_does_not_dismiss_a_grade_the_full_posting_can_explain() -> None:
     candidate = make_profile(years_experience=1)
     listing = make_job(title="Backend Engineer II", description="")
-    assert not check_rules(listing, candidate).eligible
+    assert check_rules(listing, candidate).experience_gap
     assert check_rules(listing, candidate, match_experience=False).eligible
     assert check_rules(
         listing.model_copy(update={"description": "1 year of work experience"}), candidate
@@ -198,8 +200,8 @@ def test_listing_preflight_does_not_dismiss_a_grade_the_full_posting_can_explain
             Decision.HIDE,
             "below your 500,000 minimum",
         ),
-        ({"salary": {"currency": "USD", "maximum": 65000}}, Decision.DIGEST, "Pay is unverified"),
-        ({"salary": None}, Decision.DIGEST, "Pay is unverified"),
+        ({"salary": {"currency": "USD", "maximum": 65000}}, Decision.ALERT, "Pay is unverified"),
+        ({"salary": None}, Decision.ALERT, "Pay is unverified"),
         ({"salary": {"currency": "INR", "period": "month", "maximum": 50000}}, Decision.ALERT, ""),
         ({"posted_at": NOW - timedelta(days=10), "fetched_at": NOW}, Decision.HIDE, "Published more than"),
     ],
@@ -262,13 +264,14 @@ def test_a_board_repost_dated_today_cannot_override_an_old_employer_date() -> No
     assert "employer's publication date" in rules.blockers[0]
 
 
-async def test_recent_board_date_enables_review_without_allowing_auto_apply() -> None:
+async def test_recent_board_date_allows_full_description_to_be_scored() -> None:
     ai = SaysPerfect()
     profile = make_profile(recent_discovery=True)
     result = await evaluate(make_job(posted_at=NOW - timedelta(hours=30)), profile, NOW, ai=ai)
-    assert result.decision is Decision.DIGEST
-    assert result.outcome.rule == "publication_unverified"
-    assert ai.calls == 0
+    assert result.decision is Decision.ALERT
+    assert result.ai_used and ai.calls == 1
+    local = await evaluate(make_job(posted_at=NOW), profile, NOW)
+    assert local.outcome.rule == "publication_unverified"
 
 
 @pytest.mark.parametrize(
@@ -285,3 +288,16 @@ def test_recent_mode_rejects_unknown_old_seen_earlier_and_closed_listings(overri
     job = make_job(**({"posted_at": NOW} | overrides))
     profile = make_profile(recent_discovery=True)
     assert not check_rules(job, profile, now=NOW, first_seen_at=first_seen).eligible
+
+
+async def test_low_ai_score_keeps_exact_role_with_four_matching_skills_for_review() -> None:
+    class LowScore(SaysPerfect):
+        async def score(self, job: JobPosting, profile: Profile) -> AiScore | None:
+            return AiScore(20, 0.9, ("Missing one preferred framework",))
+
+    profile = make_profile(keywords=["python", "go", "aws", "redis"])
+    job = make_job(description="Build and maintain Python and Go services using AWS and Redis. " * 8)
+    result = await evaluate(job, profile, NOW, ai=LowScore())
+    assert result.decision is Decision.DIGEST
+    assert result.outcome.rule == "skill_gap_review"
+    assert result.score <= 74

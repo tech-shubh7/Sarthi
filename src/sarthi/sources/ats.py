@@ -8,7 +8,7 @@ the few hiring systems that need one are reported as unavailable instead.
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -17,8 +17,10 @@ from ats_scrapers.scrapers import ScraperRegistry, get_scraper
 from pydantic import ValidationError
 
 from sarthi.clock import Clock, utcnow
+from sarthi.jobs.geo import location_codes
 from sarthi.jobs.models import EmploymentType, JobPosting, RemoteType, Salary, SalaryPeriod
 from sarthi.queue.tasks import PermanentError, RetryableError
+from sarthi.sources import keka, turbohire
 from sarthi.sources.base import SearchQuery
 
 if TYPE_CHECKING:
@@ -45,7 +47,7 @@ _EMPLOYMENT: dict[str, EmploymentType] = {
 
 def supported_systems() -> list[str]:
     """Hiring systems this install can read."""
-    return sorted(str(ats) for ats in ScraperRegistry.all())
+    return sorted({*(str(ats) for ats in ScraperRegistry.all()), "turbohire"})
 
 
 def _salary(job: AtsJob) -> Salary | None:
@@ -93,6 +95,7 @@ def to_posting(job: AtsJob) -> JobPosting:
         "salary": _salary(job),
         "description": job.description or "",
         "posted_at": published,
+        "expires_at": job.application_deadline,
     }
     return JobPosting.model_validate(data)
 
@@ -113,6 +116,23 @@ class CompanyBoardSource:
 
     async def fetch(self, query: SearchQuery) -> list[JobPosting]:
         """Every open job on the board, limited to ``query.hours_old`` when set."""
+        now = self._clock()
+        cutoff = query.published_since or (
+            now - timedelta(hours=query.hours_old) if query.hours_old is not None else None
+        )
+        if (
+            self.system == "keka"
+            and (jobs := await keka.fetch_board(self.company_slug, self.name)) is not None
+        ):
+            return [p for p in jobs if _in_scope(p, query, now, cutoff)]
+        if self.system == "turbohire":
+            if not turbohire.valid_tenant(self.company_slug):
+                raise PermanentError(f"{self.name}: invalid TurboHire tenant")
+            jobs = await turbohire.fetch_board(self.company_slug, self.name)
+            return [p for p in jobs if _in_scope(p, query, now, cutoff)]
+        return [p for p in await self._fetch_library() if _in_scope(p, query, now, cutoff)]
+
+    async def _fetch_library(self) -> list[JobPosting]:
         try:
             scraper = get_scraper(self.system, self.company_slug)
             jobs = await scraper.afetch()
@@ -136,10 +156,22 @@ class CompanyBoardSource:
         postings: list[JobPosting] = []
         for job in jobs:
             try:
-                postings.append(to_posting(job))
+                posting = to_posting(job)
+                if self.system == "greenhouse" and posting.posted_at is not None:
+                    posting = posting.model_copy(update={"employer_posted_at": posting.posted_at})
+                postings.append(posting)
             except ValidationError as error:
                 log.debug("%s: skipped unusable job %s: %s", self.name, job.url, error.error_count())
-        if query.hours_old is None:
-            return postings
-        since = self._clock() - timedelta(hours=query.hours_old)
-        return [p for p in postings if p.posted_at is None or p.posted_at >= since]
+        return postings
+
+
+def _in_scope(job: JobPosting, query: SearchQuery, now: datetime, cutoff: datetime | None) -> bool:
+    if job.expires_at and job.expires_at <= now:
+        return False
+    if cutoff and job.posted_at and not cutoff <= job.posted_at <= now:
+        return False
+    countries = job.country_codes | location_codes(job.location_text)
+    if query.countries and countries and countries.isdisjoint(query.countries):
+        # A job advertised outside the user's countries may still be open to them remotely.
+        return job.remote_type in {RemoteType.REMOTE, RemoteType.UNKNOWN}
+    return True

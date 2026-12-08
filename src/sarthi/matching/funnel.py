@@ -10,17 +10,18 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from sarthi.ai.scoring import AiScore, AiScorer
+from sarthi.jobs.geo import seniority_of
 from sarthi.jobs.models import JobPosting
 from sarthi.matching.decide import Decision, Outcome, Thresholds, decide
-from sarthi.matching.prefilter import prefilter
+from sarthi.matching.prefilter import PrefilterResult, prefilter, shares_role_noun
 from sarthi.matching.rules import check_rules
 from sarthi.profile.models import Profile
 
 # A job is worth a look only if its title is one of the user's roles, or it asks for several of their skills.
 # Without this, location and recency points alone lift unrelated jobs ("Java Developer") into the digest.
 MIN_SKILLS_WITHOUT_TITLE = 4  # the AI's read of the full job counts more than keyword overlap
+MIN_JUNIOR_REVIEW_SKILLS = 2
 MAX_REASONS = 4
-MIN_DETAILS = 40  # characters of posting text below which a job is only a title (no line about the work)
 MIN_POSTING_CHARS = 300  # less is a title and a line: nothing about years, level or must-haves to judge
 UNREAD_SCORE = 55  # shown at the bottom of the digest: above the hide line, far below an alert or auto-apply
 UNREAD_LINE = "✗ Sarthi could not read this job's description: open it to check the years and skills it asks"
@@ -48,6 +49,24 @@ def _clamp(value: float) -> int:
     return max(0, min(100, round(value)))
 
 
+def _match_generic_title(
+    job: JobPosting, profile: Profile, free: PrefilterResult, score: int, notes: tuple[str, ...]
+) -> MatchResult:
+    if (
+        free.skill_hits >= MIN_JUNIOR_REVIEW_SKILLS
+        and not job.title_only
+        and len(job.description.strip()) >= MIN_POSTING_CHARS
+        and seniority_of(job.title) == "junior"
+        and shares_role_noun(job, profile)
+    ):
+        note = "This junior title is broad. Check whether the duties match your target role."
+        return MatchResult(
+            score, Outcome(Decision.DIGEST, "role_review"), free.reasons, (*notes, note), False
+        )
+    why = "Not one of your target roles, and it asks for few of your skills"
+    return MatchResult(0, Outcome(Decision.HIDE, "not_relevant", why), free.reasons, notes, False)
+
+
 async def evaluate(  # noqa: PLR0913 (explicit scoring inputs)
     job: JobPosting,
     profile: Profile,
@@ -64,27 +83,27 @@ async def evaluate(  # noqa: PLR0913 (explicit scoring inputs)
         return MatchResult(0, outcome, (), rules.notes, ai_used=False)
 
     free = prefilter(job, profile, now)
-    if free.title_share == 0 and free.skill_hits < MIN_SKILLS_WITHOUT_TITLE:
-        why = "Not one of your target roles, and it asks for few of your skills"
-        return MatchResult(0, Outcome(Decision.HIDE, "not_relevant", why), free.reasons, rules.notes, False)
     free_score = _clamp(free.score + rules.location_points)
-    reasons = free.reasons
     details = len(job.description.strip())
-    unread = not job.description_complete or details < MIN_DETAILS
-    if unread or (ai is not None and ai.available and details < MIN_POSTING_CHARS):
-        # A title and a line (the page could not be read): the AI would only be scoring the title, which
-        # gave 100 to empty postings and 44 or 70 to identical ones (audit, 2026-11-28). One honest place
-        # instead: the bottom of the digest, said plainly, never an alert or an auto-apply. A title that is
-        # one of the user's roles is shown, the same for every such job; anything else is hidden as weak.
-        score = UNREAD_SCORE if free.title_share > 0 else min(free_score, thresholds.hide_below - 1)
-        outcome = decide(rules, score, thresholds)
-        if outcome.decision is not Decision.HIDE:
-            outcome = Outcome(Decision.DIGEST, "unread")
-        return MatchResult(score, outcome, (UNREAD_LINE, *reasons)[:MAX_REASONS], rules.notes, ai_used=False)
+    if free.title_share == 0 and free.skill_hits < MIN_SKILLS_WITHOUT_TITLE:
+        return _match_generic_title(job, profile, free, free_score, rules.notes)
+    reasons = free.reasons
+    if job.title_only or (ai is not None and ai.available and details < MIN_POSTING_CHARS):
+        if free.title_share == 0:
+            why = "Title does not match your target roles"
+            return MatchResult(0, Outcome(Decision.HIDE, "not_relevant", why), (), rules.notes, False)
+        title_reasons = tuple(reason for reason in reasons if reason.startswith("Title"))
+        return MatchResult(
+            UNREAD_SCORE,
+            Outcome(Decision.DIGEST, "unread"),
+            (UNREAD_LINE, *title_reasons),
+            rules.notes,
+            False,
+        )
     ai_verdict: AiScore | None = None
-    # A model cannot confirm missing pay, a user's experience, or when the employer published a job.
+    # Pay can stay unknown while the model checks the role, skills and experience.
     ai_wanted = (
-        not rules.review_reason and ai is not None and ai.available and free_score >= thresholds.ai_from
+        not rules.experience_gap and ai is not None and ai.available and free_score >= thresholds.ai_from
     )
     if ai is not None and ai_wanted:
         ai_verdict = await ai.score(job, profile)
@@ -107,6 +126,20 @@ async def evaluate(  # noqa: PLR0913 (explicit scoring inputs)
             score = min(score, SKILLS_ONLY_CAP)
 
     outcome = decide(rules, score, thresholds, confidence)
+    if (
+        outcome.rule == "weak"
+        and ai_verdict is not None
+        and not rules.experience_gap
+        and free.title_share == 1.0
+        and free.skill_hits >= MIN_SKILLS_WITHOUT_TITLE
+        and free_score >= thresholds.alert_at
+    ):
+        outcome = Outcome(Decision.DIGEST, "skill_gap_review")
+        score = min(free_score, SKILLS_ONLY_CAP)
+        reasons = (
+            f"Role and skills match locally. AI rated the job {ai_verdict.score}/100. Check the gaps below.",
+            *ai_verdict.reasons,
+        )
     if outcome.decision is Decision.ALERT and free.title_share == 0:
         outcome = Outcome(Decision.DIGEST, "skills_only")  # instant alerts are for the user's own roles
     elif outcome.decision is Decision.ALERT and ai_wanted and ai_verdict is None:

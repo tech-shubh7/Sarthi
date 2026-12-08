@@ -14,6 +14,7 @@ ACTIVITY_SECTIONS = {
 }
 SOURCE_SECTIONS = {
     "readers": "Source readers",
+    "listings": "Recent listings",
     "sites": "Sites with jobs",
     "companies": "Company career pages",
 }

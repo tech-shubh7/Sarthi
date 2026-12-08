@@ -127,3 +127,16 @@ def test_supported_systems_include_the_big_ones() -> None:
     systems = ats.supported_systems()
     for name in ("greenhouse", "lever", "ashby", "workday", "darwinbox", "keka"):
         assert name in systems
+
+
+async def test_company_board_keeps_remote_options_but_skips_expired_and_foreign_office_jobs(
+    board: Any, clock: FakeClock
+) -> None:
+    jobs = [
+        ats_job(ats_id="local", country_iso="IN", workplace_type="onsite"),
+        ats_job(ats_id="foreign", country_iso="US", workplace_type="onsite"),
+        ats_job(ats_id="remote", country_iso="US", workplace_type="remote"),
+        ats_job(ats_id="expired", country_iso="IN", application_deadline=clock()),
+    ]
+    results = await board(jobs).fetch(SearchQuery(countries=("IN",)))
+    assert [job.source_job_id for job in results] == ["local", "remote"]

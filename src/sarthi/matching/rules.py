@@ -51,10 +51,9 @@ class RulesResult:
 
     @property
     def review_reason(self) -> str | None:
-        """The first unresolved requirement that makes an otherwise eligible match review-only."""
+        """The first unresolved requirement that limits match confidence."""
         for reason, unresolved in (
             ("experience_gap", self.experience_gap),
-            ("salary_unverified", self.salary_unverified),
             ("publication_unverified", self.publication_unverified),
         ):
             if unresolved:
@@ -122,7 +121,7 @@ def _check_on_site(job: JobPosting, profile: Profile, verdict: _Verdict) -> None
         verdict.notes.append(f"Visa sponsorship not mentioned (you need one for {_names(workable)})")
 
 
-_INTERN_TITLE = re.compile(r"\bintern(?:ship)?s?\b|\btrainee\b|\bapprentice", re.I)
+_INTERN_TITLE = re.compile(r"\bintern(?:ship)?s?\b|\bapprentice(?:ship)?s?\b", re.I)
 
 
 def _employment_type(job: JobPosting) -> EmploymentType:
@@ -181,7 +180,8 @@ def _check_job_terms(job: JobPosting, profile: Profile, verdict: _Verdict, *, ma
     level = seniority_of(job.title)
     if level == "manager" and any(_MANAGES.search(role) for role in prefs.roles):
         level = None  # the user wants manager roles: "manager" names the job, not a level above them
-    needed = max(min_years_in_title(job.title) or 0, min_years_required(job.description) or 0) or None
+    stated = (min_years_in_title(job.title), min_years_required(job.description))
+    needed = max((minimum for minimum in stated if minimum is not None), default=None)
     level_years = LEVEL_MIN_YEARS.get(level or "")
     if years is None:
         if needed is not None or level_years is not None:
@@ -192,7 +192,7 @@ def _check_job_terms(job: JobPosting, profile: Profile, verdict: _Verdict, *, ma
     # When the posting states its years, they decide; a senior, lead or higher title still decides alone.
     if level == "mid" and needed is not None:
         level_years = None
-    if level_years is not None and level_years > years + years_tolerance(years):
+    if level != "mid" and level_years is not None and level_years > years + years_tolerance(years):
         verdict.blockers.append(
             f"{level.capitalize() if level else ''} level role; you have {years:g} year(s)"
         )

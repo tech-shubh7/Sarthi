@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import datetime
 
-from sarthi.db.jobs import JobStore
+from sarthi.db.jobs import JobStore, SaveResult
 from sarthi.db.source_state import SourceState, SourceStateStore
 from sarthi.jobs.models import JobPosting
 from sarthi.jobs.normalize import complete, snippet
@@ -52,8 +53,8 @@ class Ingestor:
     ) -> None:
         """Store jobs in ``jobs``, queue matches on ``queue``, track source health in ``states``.
 
-        With ``fill_text``, a job that arrived without its full description is queued to have its own page
-        read first (``fill_text`` task), and is matched after that.
+        With ``fill_text``, a job without the full description is matched again after its page is read.
+        When its date already qualifies, a title-only result can be shown during the fetch.
         """
         self.jobs = jobs
         self.queue = queue
@@ -91,10 +92,11 @@ class Ingestor:
                 continue
             if query.published_since is not None and not self.fill_text and posting.posted_at is None:
                 continue
-            job_id = self._store(source.name, posting)
-            if job_id is None:
+            saved = self._store(source.name, posting, query.published_since)
+            if saved is None or not (saved.is_new or saved.description_updated or saved.publication_updated):
                 continue
-            new += 1
+            job_id = saved.job_id
+            new += int(saved.is_new)
             if queue_new:
                 verify = query.require_employer_date and posting.employer_posted_at is None
                 undated = query.published_since is not None and posting.posted_at is None
@@ -102,8 +104,11 @@ class Ingestor:
                     not posting.description_complete
                     or len(posting.description.strip()) < MIN_DESCRIPTION_CHARS
                 )
-                task = names.FILL_TEXT if self.fill_text and (verify or undated or incomplete) else MATCH_TASK
-                self.queue.enqueue(task, job_id, priority=Priority.FRESH_JOB)
+                needs_fetch = self.fill_text and (verify or undated or incomplete)
+                if needs_fetch:
+                    self.queue.enqueue(names.FILL_TEXT, job_id, priority=Priority.FRESH_JOB)
+                if not needs_fetch or (posting.title_only and not (verify or undated)):
+                    self.queue.enqueue(MATCH_TASK, job_id, priority=Priority.FRESH_JOB)
                 queued += 1
 
         self.states.record_success(source.name)
@@ -122,15 +127,17 @@ class Ingestor:
         }
         self.queue.enqueue(names.SOURCE_NOTICE, f"{source}:{status}", payload, priority=Priority.NORMAL)
 
-    def _store(self, source_name: str, posting: JobPosting) -> str | None:
-        """Save one posting lean; the new job's id, or None when it was already known or unusable."""
+    def _store(
+        self, source_name: str, posting: JobPosting, published_since: datetime | None
+    ) -> SaveResult | None:
+        """Save the posting and report changes, or None for an unusable row."""
         filled = complete(posting)
         text, _ = snippet(filled.description)
         # The displayed snippet and full stored text share the source's completeness flag.
         stored = filled.model_copy(update={"description": text})
         try:
-            result = self.jobs.save(stored, full_text=filled.description)
+            result = self.jobs.save(stored, full_text=filled.description, published_since=published_since)
         except ValueError as error:  # one unusable posting must not drop the batch
             log.debug("%s: skipped %s: %s", source_name, posting.url, error)
             return None
-        return result.job_id if result.is_new else None
+        return result

@@ -23,6 +23,46 @@ _TAG = re.compile(r"<[^>]+>")
 _BLOCK = re.compile(r"</?(?:p|br|li|ul|ol|div|h[1-6]|tr)\b[^>]*>", re.IGNORECASE)
 
 
+_ZOHO_HOST = re.compile(r"[a-z0-9][a-z0-9-]*\.zohorecruit\.(?:com|in|eu|ca|jp|sa|com\.au|com\.cn)")
+_ZOHO_JOB_PATH = re.compile(r"/jobs/Careers/([0-9]+)(?:/[^/]*)?/?", re.I)
+_ZOHO_DETAIL = re.compile(r"\bjobs\s*=\s*JSON\.parse\(\s*'((?:[^'\\]|\\[\s\S])*)'\s*\)")
+_JS_ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|(\r\n|[\s\S]))")
+_JS_SIMPLE = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f", "\n": "", "\r": "", "\r\n": ""}
+
+
+def _decode_js_escape(match: re.Match[str]) -> str:
+    hex_code = match[1] or match[2]
+    return chr(int(hex_code, 16)) if hex_code else _JS_SIMPLE.get(match[3], match[3])
+
+
+def _zoho_job(html: str, url: str) -> dict[str, Any] | None:
+    """Read an exact public Zoho detail record without executing page scripts."""
+    parts = urlsplit(url)
+    path = _ZOHO_JOB_PATH.fullmatch(parts.path)
+    if parts.scheme != "https" or not _ZOHO_HOST.fullmatch(parts.hostname or "") or path is None:
+        return None
+    match = _ZOHO_DETAIL.search(html)
+    if not match:
+        return None
+    decoded = _JS_ESCAPE.sub(_decode_js_escape, match[1])
+    data = _load(decoded.encode("utf-16", "surrogatepass").decode("utf-16", "replace"))
+    if not isinstance(data, list) or len(data) != 1 or not isinstance(row := data[0], dict):
+        return None
+    if row.get("id") is not None and str(row["id"]) != path[1]:
+        return None
+    title = row.get("Posting_Title")
+    if not isinstance(title, str) or not title.strip():
+        return None
+    return {
+        "@type": "JobPosting",
+        "title": title,
+        "url": url,
+        "description": row.get("Job_Description"),
+        "datePosted": row.get("Date_Opened"),
+        "closed": row.get("Is_Locked") is True or row.get("Publish") is False,
+    }
+
+
 def _items(node: Any) -> list[Any]:
     """Every object in a JSON-LD document, including those inside lists and @graph."""
     if isinstance(node, list):
@@ -46,13 +86,13 @@ def _load(block: str) -> Any:
 
 
 def find_job_posting(html: str, url: str = "") -> dict[str, Any] | None:
-    """Read the listing's schema, requiring its own link to disambiguate multiple postings."""
+    """Read structured job details, using the listing URL to resolve ambiguities."""
     candidates: list[dict[str, Any]] = []
     for block in _LD_JSON.findall(html):
         data = _load(block) or _load(html_lib.unescape(block))  # some sites escape the block
         candidates.extend(item for item in _items(data) if _is_job_posting(item))
     if not candidates:
-        return None
+        return _zoho_job(html, url)
     if len(candidates) > 1 and url:
         canonical = normalise_url(url)
         candidates = [

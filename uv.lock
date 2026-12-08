@@ -2309,6 +2309,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "ats-scrapers" },
+    { name = "beautifulsoup4" },
     { name = "defusedxml" },
     { name = "duckdb" },
     { name = "fastapi" },
@@ -2346,6 +2347,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "ats-scrapers", specifier = ">=0.4,<0.5" },
+    { name = "beautifulsoup4", specifier = ">=4.12,<5" },
     { name = "defusedxml", specifier = ">=0.7.1" },
     { name = "duckdb", specifier = ">=1.1" },
     { name = "fastapi", specifier = ">=0.115" },

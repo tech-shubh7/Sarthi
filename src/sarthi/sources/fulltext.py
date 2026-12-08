@@ -19,6 +19,7 @@ from urllib.robotparser import RobotFileParser
 
 import httpx
 import trafilatura
+from bs4 import BeautifulSoup
 
 from sarthi import __version__
 from sarthi.queue.tasks import RetryableError
@@ -63,8 +64,10 @@ class Page:
     @property
     def closed(self) -> bool:
         """Whether the endpoint returned an explicit closed or missing posting."""
-        return self.note in ("HTTP 404", "HTTP 410") or (
-            self.structured is None and bool(_CLOSED_TITLE.search(self.title or ""))
+        return (
+            self.note in ("HTTP 404", "HTTP 410")
+            or (self.structured or {}).get("closed") is True
+            or (self.structured is None and bool(_CLOSED_TITLE.search(self.title or "")))
         )
 
 
@@ -197,6 +200,13 @@ class Fetcher:
 
     @staticmethod
     def _main_text(html: str, url: str) -> str | None:
+        host = urlsplit(url).hostname or ""
+        if host == "linkedin.com" or host.endswith(".linkedin.com"):
+            section = BeautifulSoup(html, "html.parser").select_one(
+                ".description__text .show-more-less-html__markup"
+            )
+            if section:
+                return section.get_text("\n", strip=True)
         text: str | None = trafilatura.extract(
             html, url=url, include_comments=False, include_tables=True, favor_recall=True
         )

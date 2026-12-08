@@ -30,7 +30,11 @@
   <tbody>
   {% for r in rows %}
     <tr>
-      <td data-label="Source"><b>{{ r.name.split(':')[-1] }}</b><span class="job-sub">{{ r.name.split(':')[0] if ':' in r.name else '' }}</span></td>
+      <td data-label="Source"><b>{{ r.name.split(':')[-1] }}</b><span class="job-sub">{{ r.name.split(':')[0] if ':' in r.name else '' }}</span>
+        {% if r.name.startswith('boards:') and '+' not in r.name %}
+        <a href="/sources/listings?source={{ r.name.split(':')[-1]|urlencode }}">View listings</a>
+        {% endif %}
+      </td>
       <td data-label="Health">{% if not r.last_checked_at %}<span class="pill info">Not read yet</span>{% elif r.failures == 0 %}<span class="pill ok">Working</span>{% elif r.failures < 3 %}<span class="pill warn">{{ r.failures }} failure{{ '' if r.failures == 1 else 's' }}</span>{% else %}<span class="pill bad">Failing · {{ r.failures }} in a row</span>{% endif %}</td>
       <td data-label="Jobs" class="num">{{ '{:,}'.format(reader_jobs.get(r.name, 0)) }}</td>
       <td data-label="Worked" class="faint">{{ ago(r.last_ok_at) or 'never' }}</td>

@@ -8,6 +8,7 @@ license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/*"]
 requires-python = ">=3.12"
 dependencies = [
     "ats-scrapers>=0.4,<0.5",
+    "beautifulsoup4>=4.12,<5",
     "defusedxml>=0.7.1",
     "duckdb>=1.1",
     "fastapi>=0.115",

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 from weakref import WeakValueDictionary
 
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, Request, Route, async_playwright
@@ -130,10 +130,55 @@ _SAVED_APPLICATION = re.compile(
     r"(?:your|the) (?:current|default|saved) (?:resume|résumé|cv) will be (?:used|sent|shared))\b",
     re.IGNORECASE,
 )
+RESUME_RENDER_WAIT_S = 4
 _COMPANY_LINK = (
     'a[href]:text-matches("apply on (?:the )?company (?:site|website)", "i"), '
     'a[href][aria-label*="company website" i], a#company-site-button[href]'
 )
+
+
+_DHL_JOB_ID = re.compile(r"/job/DPDHGLOBALAV(\d+)ENGLOBALEXTERNAL(?:/|$)")
+_DHL_APPLY = re.compile(r'"imApplyUrl"\s*:\s*"([^"]+)"')
+_AVATURE_UPLOAD = '#methodButton--file[data-registermethod="file"]'
+_YC_JOB_APPLY = 'a[href^="https://account.ycombinator.com/authenticate?"]:text-matches("Apply to role", "i")'
+
+
+def _check_resume_response(response: PlaywrightResponse | None, url: str) -> None:
+    _gone(response, url)
+    if response is None:
+        return
+    if response.status == 429:  # noqa: PLR2004
+        raise FillError(f"{adapters.host_of(url)} rate limited this request (HTTP 429).")
+    if response.status == 403:  # noqa: PLR2004
+        raise FillError(adapters.blocked_reason(url))
+
+
+def dhl_apply_link(url: str, html: str) -> str | None:
+    """Find DHL's embedded first-party application URL for the current requisition."""
+    if adapters.host_of(url) != "careers.dhl.com" or not (job := _DHL_JOB_ID.search(urlparse(url).path)):
+        return None
+    for found in _DHL_APPLY.finditer(html):
+        link = found[1]
+        target = urlparse(link)
+        if (
+            target.scheme == "https"
+            and target.netloc == "dpdhlgroup.avature.net"
+            and target.path.endswith("/jobs/ApplicationMethods")
+            and parse_qs(target.query).get("jobId") == [job[1]]
+        ):
+            return link
+    return None
+
+
+async def _open_avature_resume_picker(page: Page) -> bool:
+    """Open the verified upload dialog. This control never submits an application."""
+    if adapters.host_of(page.url) == "dpdhlgroup.avature.net":
+        control = page.locator(_AVATURE_UPLOAD).first
+        if await control.is_visible():
+            await control.click(timeout=SETTLE_TIMEOUT_MS)
+            await page.locator('input[type="file"]:visible').first.wait_for(timeout=SETTLE_TIMEOUT_MS)
+            return True
+    return False
 
 
 def resume_route(fields: list[FormField], text: str) -> ResumeRoute:
@@ -340,6 +385,17 @@ class ApplyEngine:
         page.set_default_timeout(15_000)
         return page
 
+    @contextlib.asynccontextmanager
+    async def reading_page(self) -> AsyncIterator[Page]:
+        """Open an isolated tab using the existing browser's signed-in session."""
+        async with self._lock("linkedin-posts-search"), self._in_use(), self._interruptible():
+            page = await self._new_page()
+            try:
+                yield page
+            finally:
+                with contextlib.suppress(PlaywrightError):
+                    await self._close_page(page)
+
     async def _reset_browser(self) -> None:
         """Forget a closed browser, so the next page starts a new one."""
         self._open.clear()
@@ -473,31 +529,55 @@ class ApplyEngine:
                 return ResumeRoute.UPLOAD
         return route
 
+    async def _preflight_text(self, page: Page) -> str:
+        if (await adapters.detect_captcha(page)).get("interactive") or "recaptcha" in (
+            await page.title()
+        ).lower():
+            raise FillError("The application page shows a CAPTCHA.")
+        text = await adapters.body_text(page)
+        if adapters.BLOCKED_PAGE.search(text) or _BOT_CHECK_TITLE.search(await page.title()):
+            raise FillError(adapters.blocked_reason(page.url))
+        if await page.locator("input[type=password]:visible").count() or SIGN_IN_TO_APPLY.search(text):
+            raise linkedin.LoginNeededError("The application asks you to sign in.")
+        if CLOSED_TEXT.search(text):
+            raise PostingClosedError("The posting is closed.")
+        return text
+
     async def _inspect_resume_page(self, page: Page, url: str) -> tuple[ResumeRoute, str]:
         target = adapters.apply_url(url)
         for hop in range(2):
             await self._check_link(target)
             response = await page.goto(target, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
             await self._check_redirects(response)
-            _gone(response, target)
-            if (await adapters.detect_captcha(page)).get("interactive"):
-                raise FillError("The application page shows a CAPTCHA.")
-            text = await adapters.body_text(page)
-            if adapters.BLOCKED_PAGE.search(text):
-                raise FillError(adapters.blocked_reason(page.url))
-            if await page.locator("input[type=password]:visible").count() or SIGN_IN_TO_APPLY.search(text):
-                raise linkedin.LoginNeededError("The application asks you to sign in.")
-            if CLOSED_TEXT.search(text):
-                raise PostingClosedError("The posting is closed.")
-            links = [link for link in await page.locator(_COMPANY_LINK).all() if await link.is_visible()]
+            _check_resume_response(response, page.url)
+            if not hop and (employer_url := dhl_apply_link(page.url, await page.content())):
+                target = employer_url
+                continue
+            text = await self._preflight_text(page)
+            if await _open_avature_resume_picker(page):
+                text = await self._preflight_text(page)
+            if adapters.host_of(page.url) in {"ycombinator.com", "www.ycombinator.com"} and (
+                await page.locator(_YC_JOB_APPLY).first.is_visible()
+            ):
+                raise FillError("Work at a Startup needs a logged-in Y Combinator account to apply.")
+
+            deadline = time.monotonic() + RESUME_RENDER_WAIT_S
+            while True:
+                adapter = await adapters.refine_for_page(page, adapters.adapter_for(page.url))
+                route = await self._visible_resume_route(page, adapter, text)
+                if route is ResumeRoute.UPLOAD:
+                    return route, page.url
+                links = [link for link in await page.locator(_COMPANY_LINK).all() if await link.is_visible()]
+                if links or route is ResumeRoute.SAVED or time.monotonic() >= deadline:
+                    break
+                await asyncio.sleep(0.25)
+                text = await self._preflight_text(page)
             if links:
                 href = await links[0].get_attribute("href")
                 if not hop and href and not href.startswith("#"):
                     target = urljoin(page.url, href)
                     continue
                 return ResumeRoute.UNKNOWN, page.url
-            adapter = await adapters.refine_for_page(page, adapters.adapter_for(page.url))
-            route = await self._visible_resume_route(page, adapter, text)
             host = adapters.host_of(page.url)
             if route is ResumeRoute.UNKNOWN and (host == "naukri.com" or host.endswith(".naukri.com")):
                 direct = page.locator("#apply-button, button.apply-button")
@@ -528,6 +608,7 @@ class ApplyEngine:
                 )
                 await self._check_redirects(response)
                 _gone(response, url)
+                await _open_avature_resume_picker(page)
                 adapter = await adapters.refine_for_page(page, adapter)
             except PlaywrightError as error:
                 with contextlib.suppress(PlaywrightError):

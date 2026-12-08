@@ -1,6 +1,8 @@
 """Auto-apply: opt-in line, veto window, cancel, apply now, daily limit, manual taps win."""
 
 import sqlite3
+from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
@@ -105,6 +107,23 @@ async def test_below_the_line_or_unchecked_stays_a_normal_alert(
     await alert(bot, job_id)
     assert not chats.is_auto(job_id)
     assert not any("I'll apply to" in t for t in api.texts())
+
+
+async def test_strong_match_with_unverified_pay_alerts_without_auto_applying(
+    bot: TelegramBot, api: FakeApi, chats: ChatStore, queue: TaskQueue, clock: FakeClock
+) -> None:
+    job_id = strong(bot, 95)
+    match = bot.matches.get(job_id)
+    assert match is not None
+    bot.matches.save(replace(match, rule="salary_unverified", notes=("Pay is unverified",)))
+
+    await alert(bot, job_id)
+
+    assert chats.job_status(job_id) is JobStatus.ALERTED
+    assert any("Pay is unverified" in text for text in api.texts())
+    assert not chats.is_auto(job_id)
+    assert queue.active(names.AUTO_APPLY) == 0
+    assert bot.matches.auto_apply_candidates("v", clock() - timedelta(days=7), 85) == []
 
 
 async def test_cancel_in_the_window_stops_it_and_the_card_still_works(
@@ -245,3 +264,28 @@ async def test_tapped_applies_send_by_themselves_only_when_chosen(
     third = strong(bot, 90, 3)
     bot.choose(third, "apply")
     assert not chats.is_auto(third)
+
+
+async def test_catchup_still_schedules_eligible_strong_match(bot: TelegramBot, queue: TaskQueue) -> None:
+    assert bot.catchup.start(24)
+    job_id = strong(bot, 94)
+    await alert(bot, job_id)
+    assert bot.chats.is_auto(job_id)
+    assert queue.store.active_keys(names.AUTO_APPLY) == {job_id}
+
+
+async def test_opt_in_queues_undisclosed_pay_but_holds_graduation_cohort(
+    bot: TelegramBot, queue: TaskQueue
+) -> None:
+    bot.auto.settings = replace(bot.auto.settings, allow_undisclosed_pay=True)
+    job_id = strong(bot, 95)
+    match = bot.matches.get(job_id)
+    assert match
+    bot.matches.save(replace(match, rule="salary_unverified"))
+    cohort = bot.jobs.save(make_job(title="Software Developer For only 2027 pass out")).job_id
+    bot.matches.save(replace(match, job_id=cohort, rule="salary_unverified"))
+
+    await alert(bot, job_id)
+    await alert(bot, cohort)
+
+    assert queue.store.active_keys(names.AUTO_APPLY) == {job_id}

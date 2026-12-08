@@ -5,6 +5,7 @@ in [`licenses/`](licenses/).
 
 | Project | Licence | Licence file |
 |---|---|---|
+| [AIHawk](https://github.com/feder-cr/Jobs_Applier_AI_Agent) | MIT | [AIHawk-MIT.md](licenses/AIHawk-MIT.md) |
 | [JobRadar](https://github.com/ThePlator/JobRadar) | MIT | [JobRadar-MIT.txt](licenses/JobRadar-MIT.txt) |
 | [OpenApply](https://github.com/nturl/openapply) | MIT | [OpenApply-MIT.txt](licenses/OpenApply-MIT.txt) |
 | [JobDrop](https://github.com/kbwhodat/jobdrop) | MIT | [JobDrop-MIT.txt](licenses/JobDrop-MIT.txt) |
@@ -21,3 +22,10 @@ Files adapted from the Apache-2.0 and AGPL-3.0 projects say so at the top, as th
 The dashboard, and tailored resume PDFs where Calibri is not installed, use the
 [Inter](https://github.com/rsms/inter) font (SIL OFL 1.1,
 [licenses/Inter-OFL.txt](licenses/Inter-OFL.txt)).
+
+
+Source attribution for curated listings
+
+- [Remote Jobs Open to India](https://github.com/raghavendra81422-boop/remote-jobs-open-to-india) by Roliva. The feed credits its selection and arrangement under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Postings link to the original applicant page.
+- [New Grad 2027](https://github.com/vanshb03/New-Grad-2027) by vanshb03.
+- [ATS New Jobs Feed](https://github.com/fecklesspleb/ats-new-jobs-feed) by fecklesspleb.

@@ -11,6 +11,15 @@ import re
 _DASH = r"(?:-|\u2013|\u2014|to)"
 _YEARS = r"(?:years?|yrs?)\b"
 _NUMBER = r"\d{1,2}(?:[.,]\d{1,2})?"
+_YEARS_CEILING = re.compile(
+    rf"\b(?:up\s+to|at\s+most|no\s+more\s+than|maximum(?:\s+of)?)\s+{_NUMBER}\s*{_YEARS}",
+    re.IGNORECASE,
+)
+_FRESHER_ALTERNATIVE = re.compile(
+    rf"\b(?:freshers?|(?:fresh|recent|new) graduates)\s+(?:and|or)\s+candidates\s+with\s+"
+    rf"{_NUMBER}\s*{_YEARS}[^.!?;\n]{{0,60}}\b(?:are eligible|may apply|can apply|are welcome)\b",
+    re.IGNORECASE,
+)
 _YEARS_OF_EXPERIENCE = re.compile(
     rf"(?<![\d.])\b({_NUMBER})\s*(?:\+|plus)?\s*(?:{_DASH}\s*{_NUMBER}\s*)?\+?\s*{_YEARS}"
     r"(?:\s+of)?(?:\s+[\w/+#.-]+){0,5}?\s+(?:experience|exp\b|roles?\b)",
@@ -128,10 +137,10 @@ def _plausible(values: list[float]) -> list[float]:
 
 def min_years_in_title(title: str) -> float | None:
     """Read a title's stated minimum, including abbreviated and bracketed ranges."""
+    title = _YEARS_CEILING.sub(" ", title)
     numbers = [_years_value(m.group(1)) for m in _YEARS_IN_TITLE.finditer(title)]
     numbers += [_years_value(m.group(1) or m.group(2)) for m in _BRACKET_RANGE.finditer(title)]
-    low = min(_plausible(numbers), default=0)
-    return low or None
+    return min(_plausible(numbers), default=None)
 
 
 def _required_text(text: str) -> str:
@@ -150,7 +159,7 @@ def min_years_required(text: str) -> float | None:
     """Read stated minima. An overall requirement takes precedence over individual skills."""
     text = (text or "").replace("**", "").replace("__", "").replace("\\", "")
     text = _SCHOOLING.sub(" ", text)
-    required = _required_text(text)
+    required = _required_text(_YEARS_CEILING.sub(" ", _FRESHER_ALTERNATIVE.sub(" ", text)))
     overall = _plausible([_years_value(m.group(1) or m.group(2)) for m in _OVERALL.finditer(required)])
     years = [
         _years_value(m.group(1))
@@ -173,7 +182,7 @@ def min_years_required(text: str) -> float | None:
         if not _NOT_EXPERIENCE.search(m.group(1))
     ]
     years += [int(m.group(1)) / _MONTHS_PER_YEAR for m in _MONTHS_EXPERIENCE.finditer(required)]
-    return min(overall or _plausible(years), default=0) or None
+    return min(overall or _plausible(years), default=None)
 
 
 def restore_ranges(text: str) -> str:

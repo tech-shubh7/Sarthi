@@ -511,3 +511,11 @@ def test_no_notice_reads_as_immediately() -> None:
     assert suggest(field("Notice period"), ctx(free)).value == "Immediately"  # type: ignore[union-attr]
     assert suggest(field("Notice period (days)", "number"), ctx(free)).value == "0"  # type: ignore[union-attr]
     assert suggest(field("Notice period", "select", NOTICE_DAYS), ctx(free)).value == "Immediate"  # type: ignore[union-attr]
+
+
+def test_mail_label_is_email_only_on_an_email_control() -> None:
+
+    ctx = FormContext(Applicant(email="applicant@example.test"))
+    answer = suggest(FormField("mail", "Mail", "email", True), ctx)
+    assert answer and answer.value == "applicant@example.test"
+    assert suggest(FormField("mail", "Mail", "text", True), ctx) is None

@@ -53,15 +53,26 @@ def _retry_after(response: httpx.Response) -> float | None:
 
 async def fetch(http: httpx.AsyncClient, name: str, url: str, **params: str) -> httpx.Response:
     """GET ``url``; raises ``RetryableError`` / ``PermanentError`` on failure, never returns a bad answer."""
+    return await request(http, name, "GET", url, params=params or None)
+
+
+async def request(
+    http: httpx.AsyncClient, name: str, method: str, url: str, **options: Any
+) -> httpx.Response:
+    """Read a public endpoint with the shared status and response-size checks."""
     try:
-        response = await http.get(url, params=params or None)
+        try:
+            response = await http.request(method, url, **options)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            # The initial connection failed. Retry once without changing HTTP backoff.
+            response = await http.request(method, url, **options)
     except (httpx.TransportError, TimeoutError) as error:
         raise RetryableError(f"{name}: {type(error).__name__}") from error
     status = response.status_code
     if status == _TOO_MANY_REQUESTS or status >= _SERVER_ERROR:
         raise RetryableError(f"{name}: HTTP {status}", retry_after=_retry_after(response), status=status)
     if status != _OK:
-        raise PermanentError(f"{name}: HTTP {status}")
+        raise PermanentError(f"{name}: HTTP {status}", status=status)
     if len(response.content) > MAX_BYTES:
         raise RetryableError(f"{name}: answer too large ({len(response.content)} bytes)")
     return response
@@ -70,6 +81,11 @@ async def fetch(http: httpx.AsyncClient, name: str, url: str, **params: str) -> 
 async def fetch_json(http: httpx.AsyncClient, name: str, url: str, **params: str) -> Any:
     """GET ``url`` and decode JSON; a non-JSON answer is a temporary failure (sites send error pages)."""
     response = await fetch(http, name, url, **params)
+    return decode_json(response, name)
+
+
+def decode_json(response: httpx.Response, name: str) -> Any:
+    """Treat malformed endpoint responses as a source failure."""
     try:
         return response.json()
     except ValueError as error:

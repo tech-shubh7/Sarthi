@@ -12,6 +12,14 @@ from sarthi.db.jobs import LISTING_OPEN_SQL
 
 MAX_ROWS = 200
 MAX_QUERY_CHARS = 80
+OPEN_RECENT_SQL = f"{LISTING_OPEN_SQL} AND coalesce(j.posted_at, j.first_seen_at) >= ?"
+SOURCE_FILTER_SQL = (
+    " AND (j.source = ? OR EXISTS (SELECT 1 FROM job_source s WHERE s.job_id = j.id AND s.source = ?))"
+)
+SOURCE_URL_SQL = (
+    "(SELECT s.canonical_url FROM job_source s WHERE s.job_id = j.id AND s.source = ?"
+    " ORDER BY s.first_seen_at, s.canonical_url LIMIT 1)"
+)
 # A match's answer (job_user.status), by the dashboard's answer filter. Fixed SQL: no user text goes in.
 ANSWER_SQL = {
     "todo": "(u.status IS NULL OR u.status IN ('alerted', 'digested', 'later'))",
@@ -64,6 +72,25 @@ class MatchRow:
     reasons: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
     employer_dated: bool = False
+    pay_unverified: bool = False
+    title_only: bool = False
+    resume: bool = False
+    letter: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ListingRow:
+    """One recent listing and its result for the current profile."""
+
+    job_id: str
+    title: str
+    company: str
+    url: str
+    source: str
+    posted_at: str | None
+    first_seen_at: str
+    decision: str | None
+    hidden_because: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,13 +200,28 @@ class DashboardQueries:
         ).fetchone()[0]
         return DiscoveryActivity(int(found), last_ok, int(checks))
 
-    def _match_filter(
-        self, decisions: tuple[str, ...], since: datetime, query: str, answer: str = "any", source: str = ""
+    def matches_revision(self) -> str:
+        """The latest visible match, discovery, and source progress."""
+        row = self._conn.execute(
+            "SELECT (SELECT max(matched_at) FROM job_match),"
+            " (SELECT max(first_seen_at) FROM job), (SELECT max(last_checked_at) FROM source_state),"
+            " (SELECT max(made_at) FROM job_document),"
+            " (SELECT count(*) FROM task WHERE type='source_check' AND status IN ('pending','running'))"
+        ).fetchone()
+        return "|".join(str(value or "") for value in row)
+
+    def _match_filter(  # noqa: PLR0913
+        self,
+        decisions: tuple[str, ...],
+        since: datetime,
+        query: str,
+        answer: str = "any",
+        source: str = "",
+        *,
+        date_filter: tuple[str, datetime] | None = None,
     ) -> tuple[str, list[object]]:
         marks = ", ".join("?" * len(decisions))  # only "?" marks go into the SQL: the values are parameters
-        where = (
-            f"m.decision IN ({marks}) AND {LISTING_OPEN_SQL} AND coalesce(j.posted_at, j.first_seen_at) >= ?"
-        )
+        where = f"m.decision IN ({marks}) AND {OPEN_RECENT_SQL}"
         params: list[object] = [*decisions, to_iso(since)]
         if self._match_version is not None:
             where += " AND m.profile_version = ?"
@@ -187,12 +229,15 @@ class DashboardQueries:
         if answer in ANSWER_SQL:
             where += " AND " + ANSWER_SQL[answer]
         if source:
-            where += " AND j.source = ?"
-            params.append(source[:MAX_QUERY_CHARS])
-        words = query.strip()[:MAX_QUERY_CHARS]
-        if words:
-            # The user's words are a parameter; LIKE's own wildcards in them are escaped with "!".
-            like = "%" + words.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+            where += SOURCE_FILTER_SQL
+            params.extend([source[:MAX_QUERY_CHARS]] * 2)
+        if date_filter:
+            period, start = date_filter
+            where += " AND j.first_seen_at >= ?" if period == "found" else " AND j.posted_at >= ?"
+            params.append(to_iso(start))
+        for word in dict.fromkeys(query[:MAX_QUERY_CHARS].split()):
+            # Each word can match the role or employer. Escape LIKE operators in the user's input.
+            like = "%" + word.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
             where += " AND (j.title LIKE ? ESCAPE '!' OR j.company LIKE ? ESCAPE '!')"
             params += [like, like]
         return where, params
@@ -208,68 +253,128 @@ class DashboardQueries:
         sort: str = "score",
         answer: str = "any",
         source: str = "",
+        date_filter: tuple[str, datetime] | None = None,
     ) -> list[MatchRow]:
         """Matches published or first seen since ``since``, best first (one page)."""
-        where, params = self._match_filter(decisions, since, query, answer, source)
+        where, params = self._match_filter(decisions, since, query, answer, source, date_filter=date_filter)
         sql = (
             "SELECT j.id, j.title, j.company, j.canonical_url, j.source,"  # noqa: S608
-            " j.first_seen_at, j.posted_at, m.score, m.decision, m.ai_used, m.reasons, m.notes, u.status,"
+            f" {SOURCE_URL_SQL} AS source_url,"
+            " j.first_seen_at, j.posted_at, m.score, m.decision, m.rule, m.ai_used, m.reasons, m.notes,"
+            " u.status, d.resume_file, d.letter_file,"
             " json_extract(j.posting, '$.employer_posted_at') IS NOT NULL AS employer_dated"
             " FROM job_match m JOIN job j ON j.id = m.job_id"
             " LEFT JOIN job_user u ON u.job_id = j.id"
+            " LEFT JOIN job_document d ON d.job_id = j.id"
             f" WHERE {where} ORDER BY"
             " CASE WHEN ? = 'found' THEN j.first_seen_at END DESC,"
             " CASE WHEN ? = 'newest' THEN coalesce(j.posted_at, j.first_seen_at) END DESC,"
             " CASE WHEN ? = 'company' THEN j.company END COLLATE NOCASE,"
             " m.score DESC, coalesce(j.posted_at, j.first_seen_at) DESC, j.id LIMIT ? OFFSET ?"
         )
-        rows = self._conn.execute(sql, (*params, sort, sort, sort, min(limit, MAX_ROWS), max(offset, 0)))
+        rows = self._conn.execute(
+            sql, (source[:MAX_QUERY_CHARS], *params, sort, sort, sort, min(limit, MAX_ROWS), max(offset, 0))
+        )
         return [
             MatchRow(
                 r["id"],
                 r["title"],
                 r["company"],
-                r["canonical_url"],
+                r["source_url"] or r["canonical_url"],
                 int(r["score"]),
                 r["decision"],
                 r["status"],
                 r["first_seen_at"],
-                r["source"],
+                source if r["source_url"] else r["source"],
                 r["posted_at"],
                 bool(r["ai_used"]),
                 tuple(json.loads(r["reasons"])),
                 tuple(json.loads(r["notes"])),
                 bool(r["employer_dated"]),
+                r["rule"] == "salary_unverified",
+                r["rule"] == "unread",
+                bool(r["resume_file"]),
+                bool(r["letter_file"]),
             )
             for r in rows
         ]
 
-    def count_matches(
+    def count_matches(  # noqa: PLR0913
         self,
         decisions: tuple[str, ...],
         since: datetime,
         query: str = "",
         answer: str = "any",
         source: str = "",
+        *,
+        date_filter: tuple[str, datetime] | None = None,
     ) -> int:
         """How many matches ``matches`` would page through."""
-        where, params = self._match_filter(decisions, since, query, answer, source)
+        where, params = self._match_filter(decisions, since, query, answer, source, date_filter=date_filter)
         sql = (
             "SELECT count(*) FROM job_match m JOIN job j ON j.id = m.job_id"  # noqa: S608
             f" LEFT JOIN job_user u ON u.job_id = j.id WHERE {where}"
         )
         return int(self._conn.execute(sql, params).fetchone()[0])
 
-    def match_sources(self, since: datetime) -> list[str]:
-        """The sources of the shown matches since ``since`` (for the Source filter), by name."""
+    def match_sources(self, since: datetime, *, include_filtered: bool = False) -> list[str]:
+        """Sources of recent matches, or of all recent listings including filtered ones."""
         rows = self._conn.execute(
-            "SELECT DISTINCT j.source FROM job_match m JOIN job j ON j.id = m.job_id"  # noqa: S608 (fixed SQL fragment and bound values)
-            f" WHERE m.decision IN ('alert', 'digest') AND {LISTING_OPEN_SQL}"
-            " AND coalesce(j.posted_at, j.first_seen_at) >= ?"
-            " AND (? IS NULL OR m.profile_version = ?) ORDER BY j.source",
-            (to_iso(since), self._match_version, self._match_version),
+            "WITH recent AS (SELECT j.id, j.source FROM job j"  # noqa: S608
+            f" WHERE {OPEN_RECENT_SQL}"
+            " AND (? OR EXISTS (SELECT 1 FROM job_match m WHERE m.job_id = j.id"
+            " AND m.decision IN ('alert', 'digest') AND (? IS NULL OR m.profile_version = ?))))"
+            " SELECT source FROM recent UNION"
+            " SELECT s.source FROM job_source s JOIN recent r ON r.id = s.job_id ORDER BY source",
+            (to_iso(since), include_filtered, self._match_version, self._match_version),
         )
         return [str(r[0]) for r in rows if r[0]]
+
+    def count_listings(self, since: datetime, source: str = "") -> int:
+        """How many recent listings the source view can display."""
+        where, params = self._listing_filter(since, source)
+        sql = f"SELECT count(*) FROM job j WHERE {where}"  # noqa: S608
+        return int(self._conn.execute(sql, params).fetchone()[0])
+
+    def listings(
+        self, since: datetime, source: str = "", limit: int = MAX_ROWS, *, offset: int = 0
+    ) -> list[ListingRow]:
+        """Recent listings, newest discoveries first, including jobs without a visible match."""
+        where, params = self._listing_filter(since, source)
+        sql = (
+            "SELECT j.id, j.title, j.company, j.canonical_url, j.source,"  # noqa: S608
+            f" {SOURCE_URL_SQL} AS source_url, j.posted_at, j.first_seen_at, m.decision, m.hidden_because"
+            " FROM job j LEFT JOIN job_match m ON m.job_id = j.id"
+            " AND (? IS NULL OR m.profile_version = ?)"
+            f" WHERE {where} ORDER BY j.first_seen_at DESC, j.id LIMIT ? OFFSET ?"
+        )
+        rows = self._conn.execute(
+            sql,
+            (
+                source[:MAX_QUERY_CHARS],
+                self._match_version,
+                self._match_version,
+                *params,
+                min(limit, MAX_ROWS),
+                max(offset, 0),
+            ),
+        )
+        return [
+            ListingRow(
+                r["id"], r["title"], r["company"], r["source_url"] or r["canonical_url"],
+                source if r["source_url"] else r["source"], r["posted_at"], r["first_seen_at"],
+                r["decision"], r["hidden_because"],
+            )
+            for r in rows
+        ]  # fmt: skip
+
+    @staticmethod
+    def _listing_filter(since: datetime, source: str) -> tuple[str, list[str]]:
+        params = [to_iso(since)]
+        if source:
+            key = source[:MAX_QUERY_CHARS]
+            return OPEN_RECENT_SQL + SOURCE_FILTER_SQL, [*params, key, key]
+        return OPEN_RECENT_SQL, params
 
     def applications(self, limit: int = MAX_ROWS, *, offset: int = 0) -> list[ApplicationRow]:
         """Applications, most recently changed first, each with the latest reply's kind (one page)."""
@@ -298,10 +403,6 @@ class DashboardQueries:
             )
             for r in rows
         ]
-
-    def count_applications(self) -> int:
-        """How many applications there are."""
-        return int(self._conn.execute("SELECT count(*) FROM application").fetchone()[0])
 
     def applications_for(self, job_ids: list[str]) -> list[ApplicationRow]:
         """These jobs' applications (the forms waiting for Submit, whatever page they fall on)."""

@@ -8,6 +8,8 @@ from the feed's own location field ("USA only", "Anywhere in the World"), never 
 
 from __future__ import annotations
 
+import csv
+import io
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -19,6 +21,7 @@ from defusedxml import ElementTree
 from pydantic import ValidationError
 
 from sarthi.clock import Clock, utcnow
+from sarthi.jobs.geo import location_codes
 from sarthi.jobs.models import EmploymentType, JobPosting, RemoteType, Salary, SalaryPeriod
 from sarthi.queue.tasks import RetryableError
 from sarthi.sources import web
@@ -224,24 +227,122 @@ def _weworkremotely(xml_text: str) -> list[Row]:
     return rows
 
 
+# The published field mappings and active/visible filter are adapted from AIHawk's MIT-licensed
+# pipeline/build.py. Original apply links, reported dates and geographic eligibility are kept explicit.
+def _india_remote(data: Any) -> list[Row]:
+    if isinstance(data, dict) and data.get("paused") is True:
+        return []
+    rows: list[Row] = []
+    for job in _rows(data, "jobs"):
+        eligibility = _text(job.get("eligibility")).casefold()
+        posted_at = web.publication_time(job.get("posted_date"))
+        if eligibility not in {"india", "india-region", "apac", "worldwide"} or posted_at is None:
+            continue
+        worldwide = eligibility == "worldwide"
+        rows.append(
+            {
+                "source_job_id": _text(job.get("id")) or None,
+                "url": job.get("apply_url"),
+                "company": job.get("company"),
+                "title": job.get("title"),
+                "location_text": "Worldwide" if worldwide else _text(job.get("location")) or "India",
+                "country_codes": frozenset() if worldwide else frozenset({"IN"}),
+                "remote_countries": frozenset() if worldwide else frozenset({"IN"}),
+                "posted_at": posted_at,
+                "description_complete": False,
+            }
+        )
+    return rows
+
+
+def _new_grad(data: Any) -> list[Row]:
+    rows: list[Row] = []
+    for job in _rows(data, None):
+        posted_at = web.parse_time(job.get("date_posted"))
+        if job.get("active") is not True or job.get("is_visible") is not True or posted_at is None:
+            continue
+        raw_places = job.get("locations")
+        places = (
+            [place for value in raw_places if (place := _text(value))] if isinstance(raw_places, list) else []
+        )
+        rows.append(
+            {
+                "source_job_id": _text(job.get("id")) or None,
+                "url": job.get("url"),
+                "title": job.get("title"),
+                "company": job.get("company_name"),
+                "location_text": "; ".join(places),
+                "country_codes": set().union(*(location_codes(place) for place in places)),
+                "employment_type": EmploymentType.FULL_TIME,
+                "posted_at": posted_at,
+                "description_complete": False,
+            }
+        )
+    return rows
+
+
+def _ats_new(data: str) -> list[Row]:
+    reader = csv.DictReader(io.StringIO(data.removeprefix("\ufeff")))
+    if not {"url", "title", "company", "posted_at"} <= set(reader.fieldnames or ()):
+        raise RetryableError("ATS feed is missing required columns")
+    workplace = {"remote": RemoteType.REMOTE, "hybrid": RemoteType.HYBRID, "onsite": RemoteType.ONSITE}
+    rows: list[Row] = []
+    for job in reader:
+        if (posted_at := web.publication_time(job.get("posted_at"))) is None:
+            continue
+        rows.append(
+            {
+                "source_job_id": _text(job.get("uid")) or None,
+                "url": job.get("url"),
+                "title": job.get("title"),
+                "company": job.get("company"),
+                "location_text": _text(job.get("location")),
+                "remote_type": workplace.get(_text(job.get("workplace")).lower(), RemoteType.UNKNOWN),
+                "posted_at": posted_at,
+                "description_complete": False,
+            }
+        )
+    return rows
+
+
 @dataclass(frozen=True, slots=True)
 class Feed:
     """Where a feed lives and how its answer is read."""
 
     url: str
     parse: Callable[[Any], list[Row]]
-    xml: bool = False
+    read_text: bool = False
     all_remote: bool = True  # every job on the board is remote
+    target_countries: frozenset[str] = frozenset()
 
+
+_RAW_GITHUB = "https://raw.githubusercontent.com"
 
 FEEDS: dict[str, Feed] = {
     "remotive": Feed("https://remotive.com/api/remote-jobs", _remotive),
     "remoteok": Feed("https://remoteok.com/api", _remoteok),
-    "weworkremotely": Feed("https://weworkremotely.com/remote-jobs.rss", _weworkremotely, xml=True),
+    "weworkremotely": Feed("https://weworkremotely.com/remote-jobs.rss", _weworkremotely, read_text=True),
     "himalayas": Feed("https://himalayas.app/jobs/api?limit=100", _himalayas),
     "jobicy": Feed("https://jobicy.com/api/v2/remote-jobs?count=100", _jobicy),
     "arbeitnow": Feed("https://www.arbeitnow.com/api/job-board-api", _arbeitnow, all_remote=False),
     "workingnomads": Feed("https://www.workingnomads.com/api/exposed_jobs/", _workingnomads),
+    "india-remote": Feed(
+        f"{_RAW_GITHUB}/raghavendra81422-boop/remote-jobs-open-to-india/HEAD/data.json",
+        _india_remote,
+        target_countries=frozenset({"IN"}),
+    ),
+    "new-grad": Feed(
+        f"{_RAW_GITHUB}/vanshb03/New-Grad-2027/HEAD/.github/scripts/listings.json",
+        _new_grad,
+        all_remote=False,
+        target_countries=frozenset({"US", "CA"}),
+    ),
+    "ats-new": Feed(
+        f"{_RAW_GITHUB}/fecklesspleb/ats-new-jobs-feed/HEAD/data/jobs.csv",
+        _ats_new,
+        read_text=True,
+        all_remote=False,
+    ),
 }
 
 
@@ -276,9 +377,15 @@ class FeedSource:
 
     async def fetch(self, query: SearchQuery) -> list[JobPosting]:
         """Every job on the feed, limited to ``query.hours_old`` when the feed dates its jobs."""
+        if (
+            self.feed.target_countries
+            and query.countries
+            and self.feed.target_countries.isdisjoint(query.countries)
+        ):
+            return []
         async with web.client(self._transport) as http:
             response = await web.fetch(http, self.name, self.feed.url)
-        if self.feed.xml:
+        if self.feed.read_text:
             rows = self.feed.parse(response.text)
         else:
             try:

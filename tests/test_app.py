@@ -13,7 +13,9 @@ from sarthi.app import ALIVE_KEY, build, next_digest_at
 from sarthi.cli import app as cli
 from sarthi.clock import to_iso
 from sarthi.config import Settings, get_settings
+from sarthi.db.matches import MatchRecord
 from sarthi.db.tasks import TaskRecord, TaskStatus
+from sarthi.profile.models import match_version
 from sarthi.profile.store import profile_path, save_profile
 from sarthi.queue import names
 from sarthi.queue.tasks import Priority
@@ -114,10 +116,14 @@ async def test_build_wires_the_worker_and_schedules_one_digest(tmp_path: Path, c
         assert {
             "boards:linkedin",
             "boards:indeed",
+            "boards:shine",
             "catalog:ats-scrapers",  # on by default; Adzuna and Jooble only with keys
             "greenhouse:razorpay",
             "search:freehire",
             "feed:hackernews",
+            "feed:india-remote",
+            "feed:new-grad",
+            "feed:ats-new",
         } <= planned
         assert len([name for name in planned if name.startswith("feed:")]) == len(settings.feeds)
         sarthi.schedule_digest()
@@ -296,6 +302,11 @@ def quiet_app(tmp_path: Path, clock: Any = None, **settings: Any) -> Any:
         "job_boards": [],
         "feeds": [],
         "freehire": False,
+        "shine": False,
+        "amazon_jobs": False,
+        "idealist": False,
+        "india_career_boards": False,
+        "jobgether": False,
         "catalog": False,  # no network in tests
     }
     sarthi = build(Settings(**(base | settings)), **({"clock": clock} if clock else {}))
@@ -438,6 +449,50 @@ async def test_the_dashboards_actions_do_what_the_telegram_buttons_do(
         sarthi.conn.close()
 
 
+async def test_current_titles_match_before_pending_description_fetches_finish(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    sarthi = build(Settings(_env_file=None, data_dir=tmp_path), clock=clock)
+    profile = make_profile(recent_discovery=True)
+    save_profile(profile_path(tmp_path), profile)
+    jobs = sarthi.bot.jobs
+    dated = jobs.save(make_job(description="", posted_at=clock())).job_id
+    undated = jobs.save(
+        make_job(
+            url="https://example.com/jobs/2",
+            title="Backend Platform Engineer",
+            description="",
+            posted_at=None,
+        )
+    ).job_id
+    for job_id in (dated, undated):
+        sarthi.queue.enqueue(names.FILL_TEXT, job_id, delay=600)
+    try:
+        sarthi.queue_pending_title_matches(profile)
+        first = sarthi.queue.claim([names.MATCH])
+        assert first is not None and first.key == dated
+        assert sarthi.queue.claim([names.MATCH]) is None
+        await sarthi.matcher.handle(first)
+        sarthi.queue.complete(first)
+        preview = sarthi.bot.matches.get(dated)
+        assert preview is not None and (preview.decision, preview.rule) == ("digest", "unread")
+        assert sarthi.queue.active(names.FILL_TEXT) == 2
+
+        jobs.set_full_text(dated, "Requires 9+ years of backend experience.")
+        sarthi.queue.enqueue(names.MATCH, dated)
+        updated = sarthi.queue.claim([names.MATCH])
+        assert updated is not None
+        await sarthi.matcher.handle(updated)
+        updated_match = sarthi.bot.matches.get(dated)
+        assert updated_match is not None and updated_match.decision == "hide"
+    finally:
+        await sarthi.filler.aclose()
+        await sarthi.bot.api.aclose()
+        for client in sarthi.ai_clients:
+            await client.aclose()
+        sarthi.conn.close()
+
+
 async def test_matching_advances_while_listing_fetch_slots_are_busy(
     tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -471,6 +526,45 @@ async def test_matching_advances_while_listing_fetch_slots_are_busy(
         matcher.stop()
         release_fetches.set()
         await asyncio.gather(*workers)
+        await sarthi.filler.aclose()
+        await sarthi.bot.api.aclose()
+        for client in sarthi.ai_clients:
+            await client.aclose()
+        sarthi.conn.close()
+
+
+async def test_upgrade_preserves_visible_matches_and_only_rescores_affected_hides(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    sarthi = build(Settings(_env_file=None, data_dir=tmp_path), clock=clock)
+    profile = make_profile(recent_discovery=True)
+    save_profile(profile_path(tmp_path), profile)
+    previous = f"{profile.version}.17-explicit-zero-experience"
+    sarthi.bot.chats.set_state("matching.logic", "17-explicit-zero-experience")
+    entries = (
+        ("Backend Engineer", "digest", "unread", None),
+        ("Associate Engineer", "hide", "not_relevant", "Too few overlapping skills"),
+        ("Software Engineer II", "hide", "not_eligible", "Mid level role; you have 1 year(s)"),
+        ("Senior Engineer", "hide", "not_eligible", "Senior level role; you have 1 year(s)"),
+    )
+    jobs = sarthi.bot.jobs
+    matches = sarthi.bot.matches
+    ids = []
+    try:
+        for idx, (title, decision, rule, why) in enumerate(entries):
+            job_id = jobs.save(
+                make_job(title=title, posted_at=clock(), url=f"https://example.com/jobs/{idx}")
+            ).job_id
+            ids.append(job_id)
+            matches.save(MatchRecord(job_id, previous, 55, decision, rule, why, (), (), False))
+
+        assert sarthi.rematch_after_upgrade() == 2
+        assert sarthi.rematch_after_upgrade() == 0
+        current = matches.get(ids[0])
+        assert current and current.profile_version == match_version(profile) and current.decision == "digest"
+        assert sarthi.queue.store.active_keys(names.MATCH) == set(ids[1:3])
+        assert sarthi.queue.active(names.FILL_TEXT) == 0
+    finally:
         await sarthi.filler.aclose()
         await sarthi.bot.api.aclose()
         for client in sarthi.ai_clients:

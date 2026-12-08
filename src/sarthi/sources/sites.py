@@ -32,7 +32,7 @@ NOT_CAREER_PAGES = (
     | JOB_BOARDS
     | GOV_BOARDS
     | AGGREGATORS
-    | {"jobgether"}
+    | {"jobgether", "shine", "idealist"}
     | set(FEEDS)
     | {HackerNewsSource.name.partition(":")[2], FreehireSource.name.partition(":")[2]}
 )

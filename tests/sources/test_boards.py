@@ -137,3 +137,23 @@ async def test_unusable_rows_are_skipped() -> None:
 
 def test_name_lists_the_boards() -> None:
     assert JobBoardSource(("linkedin", "glassdoor")).name == "boards:linkedin+glassdoor"
+
+
+async def test_empty_jobspy_error_is_reported_as_a_failed_read() -> None:
+    frame = pd.DataFrame()
+    frame.attrs["errors"] = {"linkedin": "HTTP 429"}
+    source = JobBoardSource(("linkedin",), scraper=lambda **kwargs: frame, add_country_boards=False)
+    with pytest.raises(RetryableError, match="all 1 searches failed"):
+        await source.fetch(SearchQuery(roles=("Developer",), countries=("IN",)))
+
+
+async def test_early_career_linkedin_includes_a_search_across_role_titles() -> None:
+    terms: list[str] = []
+
+    def scrape(**kwargs: Any) -> pd.DataFrame:
+        terms.append(kwargs["search_term"])
+        return pd.DataFrame()
+
+    source = JobBoardSource(("linkedin",), scraper=scrape, add_country_boards=False)
+    await source.fetch(SearchQuery(roles=("Software Engineer",), countries=("IN",), experience_years=1))
+    assert terms == ["Software Engineer", "entry level"]

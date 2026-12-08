@@ -51,6 +51,11 @@ class RetryableError(Exception):
 class PermanentError(Exception):
     """Retrying will not help (403, 404, invalid input): mark the task failed now."""
 
+    def __init__(self, message: str = "", *, status: int | None = None) -> None:
+        """Keep the HTTP status when known."""
+        super().__init__(message)
+        self.status = status
+
 
 class DeferError(Exception):
     """Postpone without counting an attempt, e.g. while a site's rate limit resets."""

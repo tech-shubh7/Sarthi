@@ -448,7 +448,7 @@ def _from_profile(form_field: FormField, ctx: FormContext) -> str | bool | None:
         return a.last_name
     if re.search(r"^(full |legal |your )?name$|\bfull name\b|\blegal name\b", label):
         return f"{a.first_name} {a.last_name}".strip()
-    if re.search(r"\be ?mail\b", label):
+    if re.search(r"\be ?mail\b", label) or (label == "mail" and form_field.type == "email"):
         return a.email
     if re.search(r"\b(phone|mobile|cell)\b", label) and "country" not in label:
         return a.phone

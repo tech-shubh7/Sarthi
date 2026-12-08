@@ -161,6 +161,14 @@ class JobBoardSource:
         """Run one search per (role, country). A failed search is logged and skipped; all failing retries."""
         countries: tuple[str | None, ...] = query.countries or (None,)
         searches = [(role, country) for role in query.roles for country in countries]
+        # A broad entry-level search also finds roles whose titles use the employer's own vocabulary.
+        if (
+            self.boards == ("linkedin",)
+            and query.early_career
+            and query.roles
+            and "entry level" not in {role.casefold() for role in query.roles}
+        ):
+            searches.extend(("entry level", country) for country in countries)
         postings: list[JobPosting] = []
         failures = 0
         for role, country in searches:
@@ -192,8 +200,9 @@ class JobBoardSource:
         if bayt_place and "bayt" in boards:
             rest = tuple(b for b in boards if b != "bayt")
             groups = [(rest, location), (("bayt",), bayt_place)] if rest else [(("bayt",), bayt_place)]
-        frames = [
-            self._scrape(
+        frames = []
+        for sites, place in groups:
+            frame = self._scrape(
                 site_name=list(sites),
                 search_term=role,
                 location=place,
@@ -207,6 +216,12 @@ class JobBoardSource:
                 fetch_description=True,
                 verbose=0,
             )
-            for sites, place in groups
-        ]
+            errors = frame.attrs.get("errors", {})
+            if errors:
+                log.warning("%s: incomplete search for %r in %s: %s", self.name, role, place, errors)
+                if frame.empty and all(site in errors for site in sites):
+                    continue
+            frames.append(frame)
+        if not frames:
+            raise RetryableError(f"{self.name}: JobSpy reported errors for every requested board")
         return frames[0] if len(frames) == 1 else pd.concat(frames, ignore_index=True)

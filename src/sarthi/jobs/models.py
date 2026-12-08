@@ -13,6 +13,7 @@ from typing import Annotated, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, model_validator
 
+MIN_DESCRIPTION_DETAILS = 40
 DESCRIPTION_SNIPPET_CHARS = 700
 """Jobs are stored lean (OpenApply's "lean index"); full text is fetched only for jobs that pass matching."""
 
@@ -179,6 +180,11 @@ class JobPosting(BaseModel):
     expires_at: AwareDatetime | None = None
     closed: bool = False
     fetched_at: AwareDatetime = Field(default_factory=_utc_now)
+
+    @property
+    def title_only(self) -> bool:
+        """Whether the full description is unavailable or too thin to establish the requirements."""
+        return not self.description_complete or len(self.description.strip()) < MIN_DESCRIPTION_DETAILS
 
     @property
     def is_remote_anywhere(self) -> bool:

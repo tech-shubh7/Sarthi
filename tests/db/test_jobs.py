@@ -1,3 +1,4 @@
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -126,3 +127,125 @@ def test_source_identifier_survives_title_and_link_changes_within_a_company(job_
     )
     assert edited.job_id == first.job_id and not edited.is_new
     assert separate.is_new and separate.job_id != first.job_id
+
+
+def test_shine_preserves_distinct_listing_ids_for_the_same_role(job_store: JobStore) -> None:
+    first = job_store.save(make(source="shine", url="https://www.shine.com/jobs/backend-engineer/acme/891"))
+    second = job_store.save(make(source="shine", url="https://www.shine.com/jobs/backend-engineer/acme/892"))
+    duplicate = job_store.save(
+        make(source="shine", url="https://shine.com/jobs/backend-developer/new-acme-slug/891")
+    )
+    assert first.is_new and second.is_new
+    assert first.job_id != second.job_id
+    assert duplicate.job_id == first.job_id and not duplicate.is_new
+
+
+def test_fresh_shine_listing_is_distinct_from_a_stale_fuzzy_posting(
+    job_store: JobStore, clock: FakeClock
+) -> None:
+    stale = job_store.save(make(source="freehire", posted_at=clock() - timedelta(days=3)))
+    fresh = job_store.save(
+        make(source="shine", url="https://www.shine.com/jobs/backend-engineer/acme/442", posted_at=clock()),
+        published_since=clock() - timedelta(hours=36),
+    )
+    assert fresh.is_new and fresh.job_id != stale.job_id
+    assert job_store.sources(stale.job_id) == ["https://boards.greenhouse.io/razorpay/jobs/1"]
+
+
+def test_latest_search_repairs_a_legacy_fuzzy_shine_alias_without_aging_it_again(
+    job_store: JobStore, clock: FakeClock
+) -> None:
+    old = job_store.save(make(source="freehire", posted_at=clock() - timedelta(days=3)))
+    shine = make(
+        source="shine", url="https://www.shine.com/jobs/backend-engineer/acme/443", posted_at=clock()
+    )
+    first_seen = clock()
+    assert job_store.save(shine).job_id == old.job_id
+    clock.advance(3600)
+    cutoff = clock() - timedelta(hours=36)
+    fixed = job_store.save(shine, published_since=cutoff)
+    assert fixed.is_new and fixed.job_id != old.job_id
+    assert job_store.first_seen_at(fixed.job_id) == first_seen
+    assert len(job_store.sources(old.job_id)) == 1
+    same_id = make(
+        source="shine", url="https://shine.com/jobs/backend-developer/updated-slug/443", posted_at=clock()
+    )
+    assert job_store.save(same_id, published_since=cutoff).job_id == fixed.job_id
+
+
+def test_confirmed_shine_alias_keeps_the_same_job_even_when_its_date_is_older(
+    job_store: JobStore, clock: FakeClock
+) -> None:
+    url = "https://www.shine.com/jobs/engineer/acme/444"
+    saved = job_store.save(make(apply_url=url, posted_at=clock() - timedelta(days=3)))
+    seen = job_store.save(
+        make(source="shine", url=url, posted_at=clock()), published_since=clock() - timedelta(hours=36)
+    )
+    assert not seen.is_new and seen.job_id == saved.job_id
+
+
+def test_recent_linkedin_role_is_not_lost_under_old_indeed_date(
+    job_store: JobStore, clock: FakeClock
+) -> None:
+    old = job_store.save(make(source="indeed", posted_at=clock() - timedelta(days=3)))
+    job = make(source="linkedin", url="https://linkedin.com/jobs/view/123456", posted_at=clock())
+    assert job_store.save(job).job_id == old.job_id
+    cutoff = clock() - timedelta(hours=36)
+    new = job_store.save(job, published_since=cutoff)
+    assert new.is_new and new.job_id != old.job_id
+    assert job_store.save(job, published_since=cutoff).job_id == new.job_id
+
+
+def test_distinct_employer_requisitions_survive_same_title_even_with_an_aggregator_alias(
+    job_store: JobStore,
+) -> None:
+    aggregated = job_store.save(make(source="indeed", url="https://indeed.com/viewjob?jk=key"))
+    first = job_store.save(make(source="amd", url="https://careers.amd.com/careers-home/jobs/10"))
+    second = job_store.save(make(source="amd", url="https://careers.amd.com/careers-home/jobs/11"))
+    repeated = job_store.save(
+        make(source="amd", url="https://careers.amd.com/careers-home/jobs/11?utm_source=x")
+    )
+    assert first.job_id == aggregated.job_id and not first.is_new
+    assert second.is_new and first.job_id != second.job_id
+    assert repeated.job_id == second.job_id and not repeated.is_new
+
+
+def test_employer_copy_repairs_an_aggregator_preview_when_title_company_and_time_agree(
+    job_store: JobStore, clock: FakeClock
+) -> None:
+    first = job_store.save(
+        make(
+            source="startup-jobs",
+            url="https://startup.jobs/backend-1",
+            description_complete=False,
+            posted_at=clock(),
+        )
+    )
+    employer = make(
+        posted_at=clock(), employer_posted_at=clock(), description="Build backend services. " * 25
+    )
+    saved = job_store.save(employer)
+    assert saved.job_id == first.job_id
+    assert saved.description_updated
+    assert job_store.full_text(first.job_id) == employer.description.strip()
+    assert job_store.get(first.job_id).employer_posted_at == clock()  # type: ignore[union-attr]
+    assert job_store.count() == 1
+
+
+def test_exact_employer_requisition_corrects_the_aggregator_publication_date(
+    job_store: JobStore, clock: FakeClock
+) -> None:
+    official = make(posted_at=clock(), employer_posted_at=clock())
+    aggregated = make(
+        source="indeed",
+        url="https://indeed.com/viewjob?jk=99",
+        apply_url=official.url,
+        posted_at=clock() - timedelta(days=1),
+    )
+    first = job_store.save(aggregated)
+    updated = job_store.save(official)
+    assert updated.job_id == first.job_id
+    assert updated.publication_updated
+    job = job_store.get(first.job_id)
+    assert job is not None and job.employer_posted_at == clock() and job.posted_at == clock()
+    assert job_store.count() == 1

@@ -412,3 +412,18 @@ async def test_an_employer_deadline_is_preserved(filled: Any, job_store: JobStor
     await filler.handle(TaskRecord(1, names.FILL_TEXT, job_id, {}, 1))
     job = job_store.get(job_id)
     assert job and job.expires_at and job.expires_at.isoformat() == "2026-11-23T12:30:00+00:00"
+
+
+async def test_reads_public_zoho_description_from_embedded_record() -> None:
+    url = "https://acme.zohorecruit.in/jobs/Careers/123"
+    content = (
+        r"""<script>var jobs = JSON.parse('[{\x22id\x22:\x22123\x22,"""
+        r"""\x22Posting_Title\x22:\x22Backend Engineer\x22,"""
+        r"""\x22Date_Opened\x22:\x222026-12-07\x22,"""
+        r"""\x22Job_Description\x22:\x22<p>Build Python APIs.</p>\x22}]');</script>"""
+    )
+    page = await fetcher({url: html(content)}).fetch(url)
+    assert page.text == "Build Python APIs."
+    assert page.structured and page.structured["datePosted"] == "2026-12-07"
+    assert find_job_posting(content, url.removesuffix("123") + "456") is None
+    assert find_job_posting(content, "https://unrelated.example/jobs/Careers/123") is None

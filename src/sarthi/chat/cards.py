@@ -64,7 +64,9 @@ def job_card(job: JobPosting, match: MatchRecord | None) -> str:
     if salary := salary_text(job.salary):
         lines.append(escape(salary))
     if match is not None:
-        if match.ai_used:
+        if match.rule == "unread":
+            lines.append("\nTitle match · Description unavailable")
+        elif match.ai_used:
             lines.append(f"\nMatch: <b>{match.score}%</b>")
         else:  # only the title and keywords were compared: not a fit percentage
             lines.append(f"\nKeyword match: <b>{match.score}%</b> (not read by the AI yet)")

@@ -243,3 +243,15 @@ def spoken_languages(listed: tuple[str, ...] | list[str]) -> dict[str, int | Non
         level = re.search(rf"(?i)\b({_CEFR}|{_LEVEL_WORD})\b", item)
         spoken[language] = _level(level[1]) if level else None
     return spoken
+
+
+_GRADUATION_COHORT = re.compile(
+    r"\bonly\s+(?:for\s+)?(?:19|20)\d{2}\s*(?:pass[- ]?outs?|batch|graduates?|graduation)"
+    r"|\b(?:19|20)\d{2}\s*(?:pass[- ]?outs?|batch|graduates?|graduation)\s+only\b",
+    re.IGNORECASE,
+)
+
+
+def requires_graduation_cohort(text: str) -> bool:
+    """Whether the listing restricts candidates to an explicit graduation cohort."""
+    return bool(_GRADUATION_COHORT.search(text))

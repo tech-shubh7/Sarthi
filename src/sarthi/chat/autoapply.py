@@ -19,6 +19,9 @@ from sarthi.clock import Clock, utcnow
 from sarthi.db.chat import ChatStore
 from sarthi.db.jobs import JobStore
 from sarthi.db.matches import MatchRecord
+from sarthi.jobs.eligibility import requires_graduation_cohort
+from sarthi.jobs.models import JobPosting
+from sarthi.jobs.pay import disclosed_pay
 from sarthi.queue import names
 from sarthi.queue.tasks import Priority, TaskQueue
 
@@ -53,6 +56,7 @@ class AutoApplySettings:
     daily_limit: int | None = None
     wait_s: float = 300
     job_boards: bool = False  # also send on job boards that use the user's own login
+    allow_undisclosed_pay: bool = False
     taps_send: bool = False  # a tapped Apply sends a clean fill without a Submit tap
 
 
@@ -105,7 +109,29 @@ class AutoApply:
     def qualifies(self, match: MatchRecord | None) -> bool:
         """Check the score and evidence for an auto-apply, including jobs already scheduled."""
         line = self.line()
-        return line is not None and match is not None and match.ai_used and match.score >= line
+        if (
+            line is None
+            or match is None
+            or match.decision != "alert"
+            or not match.ai_used
+            or match.score < line
+        ):
+            return False
+        if match.rule == "salary_unverified" and not self.settings.allow_undisclosed_pay:
+            return False
+        job = self.jobs.get(match.job_id)
+        if job is None:
+            return False
+        description = self.jobs.full_text(match.job_id) or job.description
+        if requires_graduation_cohort(f"{job.title}\n{description}"):
+            return False
+        return match.rule != "salary_unverified" or self.accepts_undisclosed_pay(job, description)
+
+    def accepts_undisclosed_pay(self, job: JobPosting, description: str) -> bool:
+        """Allow missing pay only. Published amounts with an unverified comparison still require review."""
+        return (
+            self.settings.allow_undisclosed_pay and job.salary is None and disclosed_pay(description) is None
+        )
 
     def wanted(self, match: MatchRecord | None) -> bool:
         """Decide whether a new match can take one of today's auto-apply slots."""
