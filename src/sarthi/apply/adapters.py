@@ -259,13 +259,12 @@ def adapter_for(url: str) -> Adapter:
 
 def apply_url(url: str) -> str:
     """The page with the form: Lever's ``/apply`` and Ashby's ``/application`` pages."""
-    clean = url.rstrip("/")
-    if is_lever(url) and not clean.endswith("/apply"):
-        return f"{clean}/apply"
-    if is_ashby(url) and not clean.split("?")[0].endswith("/application"):
-        base, _, query = clean.partition("?")
-        return f"{base}/application" + (f"?{query}" if query else "")
-    return url
+    suffix = "/apply" if is_lever(url) else "/application" if is_ashby(url) else ""
+    if not suffix:
+        return url
+    parsed = urlparse(url)
+    path = parsed.path.rstrip("/")
+    return url if path.endswith(suffix) else parsed._replace(path=path + suffix).geturl()
 
 
 async def refine_for_page(page: Page, adapter: Adapter) -> Adapter:

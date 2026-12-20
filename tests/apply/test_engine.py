@@ -233,6 +233,21 @@ async def test_a_page_that_does_not_load_is_a_fill_error(engine: ApplyEngine) ->
         ("https://jobs.lever.co/acme/123", "lever", "https://jobs.lever.co/acme/123/apply"),
         ("https://jobs.lever.co/acme/123/apply", "lever", "https://jobs.lever.co/acme/123/apply"),
         (
+            "https://jobs.lever.co/acme/123/?source=board#details",
+            "lever",
+            "https://jobs.lever.co/acme/123/apply?source=board#details",
+        ),
+        (
+            "https://jobs.lever.co/acme/123/apply?source=board",
+            "lever",
+            "https://jobs.lever.co/acme/123/apply?source=board",
+        ),
+        (
+            "https://jobs.ashbyhq.com/acme/9#details",
+            "ashby",
+            "https://jobs.ashbyhq.com/acme/9/application#details",
+        ),
+        (
             "https://jobs.ashbyhq.com/acme/9?src=x",
             "ashby",
             "https://jobs.ashbyhq.com/acme/9/application?src=x",
