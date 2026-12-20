@@ -210,6 +210,17 @@ class ApplicationStore:
         ).fetchone()
         return str(row[0]) if row else None
 
+    def unconfirmed_for_role(self, role_key: str, except_job: str) -> bool:
+        """Whether another posting for this role has an unresolved submission."""
+        row = self._conn.execute(
+            "SELECT 1 FROM job j LEFT JOIN application a ON a.job_id = j.id"
+            " WHERE j.role_key = ? AND j.id != ? AND ("
+            " EXISTS (SELECT 1 FROM app_state s WHERE s.key = ? || j.id)"
+            " OR (a.status = 'needs_human' AND (a.detail LIKE ? OR lower(a.detail) LIKE ?))) LIMIT 1",
+            (role_key, except_job, _PRESS_PREFIX, UNCONFIRMED_PREFIX + "%", f"%{_LEGACY_UNCONFIRMED}%"),
+        ).fetchone()
+        return row is not None
+
     def was_sent(self, job_id: str) -> bool:
         """True when this job's own application already went out (Sarthi submitted it or the user did)."""
         found = self.get(job_id)

@@ -6,6 +6,7 @@ A job that fails a rule or scores too low on the free layers never costs an AI c
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -75,6 +76,7 @@ async def evaluate(  # noqa: PLR0913 (explicit scoring inputs)
     ai: AiScorer | None = None,
     *,
     first_seen_at: datetime | None = None,
+    before_ai: Callable[[], None] = lambda: None,
 ) -> MatchResult:
     """Run the funnel for one job."""
     rules = check_rules(job, profile, now=now, first_seen_at=first_seen_at)
@@ -106,6 +108,7 @@ async def evaluate(  # noqa: PLR0913 (explicit scoring inputs)
         not rules.experience_gap and ai is not None and ai.available and free_score >= thresholds.ai_from
     )
     if ai is not None and ai_wanted:
+        before_ai()
         ai_verdict = await ai.score(job, profile)
 
     if ai_verdict is not None and ai_verdict.blocker is not None:

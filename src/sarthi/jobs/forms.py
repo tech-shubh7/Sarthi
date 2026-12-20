@@ -658,10 +658,12 @@ def _decline(options: tuple[str, ...]) -> str | None:
 
 def resume_field(form_field: FormField) -> bool:
     """Whether an input explicitly asks for a résumé or CV."""
-    return (
-        form_field.type == "file"
-        and not re.search(r"\bcover\b", form_field.label, re.I)
-        and bool(re.search(r"\b(?:resume|résumé|curriculum vitae|cv)\b", form_field.label, re.I))
+    if form_field.type != "file":
+        return False
+    # Forms can expose only their input name, such as resumeFile or candidate_cv.
+    label = re.sub(r"([a-z])([A-Z])", r"\1 \2", form_field.label).replace("_", " ")
+    return not re.search(r"\bcover\b", label, re.I) and bool(
+        re.search(r"\b(?:resume|résumé|curriculum vitae|cv)\b", label, re.I)
     )
 
 

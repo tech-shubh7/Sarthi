@@ -200,6 +200,11 @@ MIGRATIONS: tuple[str, ...] = (
     CREATE INDEX job_source_ref ON job (source, json_extract(posting, '$.source_job_id'))
         WHERE json_extract(posting, '$.source_job_id') IS NOT NULL;
     """,
+    """
+    CREATE INDEX job_recent_date ON job (coalesce(posted_at, first_seen_at));
+    CREATE INDEX job_match_latest ON job_match (matched_at);
+    CREATE INDEX job_document_latest ON job_document (made_at);
+    """,
 )
 
 

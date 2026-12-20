@@ -196,6 +196,8 @@ async def test_background_scoring_waits_while_the_user_is_chatting(
     job_store: JobStore, conn: Any, queue: TaskQueue, clock: FakeClock
 ) -> None:
     saved = job_store.save(make_job())
+    closed = job_store.save(make_job(url="https://example.com/closed", company="Other Employer"))
+    job_store.record_availability(closed.job_id, closed=True)
     busy = {"chat": True}
     matcher = Matcher(
         job_store,
@@ -208,6 +210,9 @@ async def test_background_scoring_waits_while_the_user_is_chatting(
     )
     with pytest.raises(DeferError):
         await matcher.handle(TaskRecord(1, "match", saved.job_id, {}, 1))
+    await matcher.handle(TaskRecord(2, "match", closed.job_id, {}, 1))
+    result = matcher.matches.get(closed.job_id)
+    assert result is not None and result.decision == "hide"
     busy["chat"] = False
     await matcher.handle(TaskRecord(1, "match", saved.job_id, {}, 1))
     assert matcher.matches.get(saved.job_id) is not None

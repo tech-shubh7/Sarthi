@@ -17,7 +17,7 @@ from sarthi.jobs.models import JobPosting
 from sarthi.jobs.normalize import complete, snippet
 from sarthi.log import redact
 from sarthi.queue import names
-from sarthi.queue.tasks import PermanentError, Priority, TaskQueue
+from sarthi.queue.tasks import PermanentError, Priority, RetryableError, TaskQueue
 from sarthi.sources.base import SearchQuery, Source
 
 log = logging.getLogger(__name__)
@@ -78,7 +78,9 @@ class Ingestor:
             permanent = isinstance(error, PermanentError)
             if streak == (1 if permanent else DOWN_AFTER):  # once per outage, not at every failed check
                 self._notice(source.name, "down", streak, str(error), permanent=permanent)
-            raise
+            if isinstance(error, (PermanentError, RetryableError)):
+                raise
+            raise RetryableError(f"{source.name}: {redact(str(error))}") from error
         if state is not None and _was_reported(state):
             self._notice(source.name, "up", 0, "")
 

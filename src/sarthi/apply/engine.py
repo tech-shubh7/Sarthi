@@ -550,7 +550,11 @@ class ApplyEngine:
             response = await page.goto(target, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
             await self._check_redirects(response)
             _check_resume_response(response, page.url)
-            if not hop and (employer_url := dhl_apply_link(page.url, await page.content())):
+            if (
+                not hop
+                and adapters.host_of(page.url) == "careers.dhl.com"
+                and (employer_url := dhl_apply_link(page.url, await page.content()))
+            ):
                 target = employer_url
                 continue
             text = await self._preflight_text(page)

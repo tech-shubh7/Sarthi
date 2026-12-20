@@ -252,6 +252,18 @@ class Applier:
             job_id, ApplicationStatus.NEEDS_HUMAN, site=site_of(url), detail=BOARD_MANUAL
         )
 
+    def _hold_unconfirmed_role(self, job_id: str, url: str) -> bool:
+        role = self.jobs.role_key_of(job_id)
+        if not role or not self.applications.unconfirmed_for_role(role, job_id):
+            return False
+        self._hand_over(
+            job_id,
+            url,
+            "Another posting for this role may already have been submitted. "
+            "Check that application before applying again.",
+        )
+        return True
+
     def skip_application_documents(self, job_id: str) -> bool:
         """Avoid writing documents when an existing outcome or site policy prevents filling."""
         job = self.jobs.get(job_id)
@@ -260,7 +272,7 @@ class Applier:
         url = str(job.apply_url or job.url)
         if self._already_attempted(
             self.applications.get(job_id), job_id, f"{job.title} at {job.company}", url
-        ):
+        ) or self._hold_unconfirmed_role(job_id, url):
             return True
         if manual := self._manual_reason(url):
             self._hand_over(job_id, url, manual)
@@ -345,7 +357,9 @@ class Applier:
             return  # skipped: the user said "Not a fit" (or cancelled) after this apply was queued
         url = str(job.apply_url or job.url)
         previous = self.applications.get(task.key)
-        if self._already_attempted(previous, task.key, f"{job.title} at {job.company}", url):
+        if self._already_attempted(
+            previous, task.key, f"{job.title} at {job.company}", url
+        ) or self._hold_unconfirmed_role(task.key, url):
             return
         made = self.documents.get(task.key)
         if made is None or made.profile_version != profile.version:
@@ -609,9 +623,11 @@ class Applier:
                 await self.engine.close_job(task.key)
                 self.queue.enqueue(names.APPLY, task.key, priority=Priority.APPLY)
                 return
-        if (key := self.jobs.role_key_of(task.key)) and self.applications.sent_for_role(key, task.key):
+        sent = (key := self.jobs.role_key_of(task.key)) and self.applications.sent_for_role(key, task.key)
+        if sent or self._hold_unconfirmed_role(task.key, url):
             await self.engine.close_job(task.key)
-            self._result(task.key, "duplicate", f"You already applied to {job.title} at {job.company}.")
+            if sent:
+                self._result(task.key, "duplicate", f"You already applied to {job.title} at {job.company}.")
             return
         if self.applications.sent_to_site_since(site, self._clock() - DAY) >= self.daily_limit:
             raise DeferError(3600)

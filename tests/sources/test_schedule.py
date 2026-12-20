@@ -60,7 +60,7 @@ def test_plan_sources_skips_bad_entries() -> None:
 
 
 def test_plan_sources_accepts_public_company_urls_and_deduplicates_watches() -> None:
-    workday = "https://acme.wd12.myworkdayjobs.com/en-US/External"
+    workday = "https://acme.wd12.myworkdayjobs.com/External"
     planned = plan_sources(
         [],
         [
@@ -68,7 +68,11 @@ def test_plan_sources_accepts_public_company_urls_and_deduplicates_watches() -> 
             "https://boards.greenhouse.io/razorpay/",
             "https://jobs.ashbyhq.com/Example",
             workday,
-            f"workday/{workday}",
+            "workday/https://acme.wd12.myworkdayjobs.com/en-US/External",
+            f"{workday}/job/Anywhere/Engineer_R123?tracking=yes",
+            "https://acme.wd12.myworkdayjobs.com/fr-CA/External/job/Canada/Engineer_R456",
+            "https://acme.wd12.myworkdayjobs.com/en-US",
+            "workday/https://boards.greenhouse.io/razorpay/",
             "https://not-a-known-board.example/jobs",
             "https://local-user@boards.greenhouse.io/razorpay",
             "https://boards.greenhouse.io:8080/razorpay",
@@ -258,9 +262,13 @@ async def test_catchup_reads_every_source_over_the_window_then_queues_the_report
     good = FakeSource("greenhouse:acme", [make_job()])
     feed = FakeSource("feed:remotive", [])
     broken = FakeSource("boards:linkedin", RetryableError("HTTP 503"))
-    scheduler = make_scheduler([(good, "company"), (feed, "feed"), (broken, "boards")], make_profile())
+    malformed = FakeSource("feed:broken", ValueError("invalid source response"))
+    scheduler = make_scheduler(
+        [(malformed, "feed"), (good, "company"), (feed, "feed"), (broken, "boards")], make_profile()
+    )
     await scheduler.handle_catchup(TaskRecord(1, "catchup", "48", {"hours": 48, "started": "x"}, 1))
-    assert [s.queries[0].hours_old for s in (good, feed, broken)] == [48, 48, 48]
+    assert [s.queries[0].hours_old for s in (malformed, good, feed, broken)] == [48] * 4
+    assert scheduler.states.get(malformed.name).consecutive_failures == 1
     assert queue.active("match") == 1  # the new job, even on a first read
     assert queue.active("catchup_report") == 1
 
@@ -416,3 +424,13 @@ def test_direct_watch_selection_deduplicates_tenants_and_respects_limit() -> Non
     assert matched_company_boards(links, 2) == [links[1], links[3]]
     assert matched_company_boards(links, 1) == [links[1]]
     assert matched_company_boards(links, 0) == []
+
+
+def test_matched_workday_postings_count_as_one_watch_per_career_board() -> None:
+    base = "https://acme.wd12.myworkdayjobs.com"
+    links = [
+        f"{base}/en-US/External/job/Canada/Engineer_R123",
+        f"{base}/External/job/India/Engineer_R456",
+        f"{base}/EarlyCareers/job/India/Engineer_R789",
+    ]
+    assert matched_company_boards(links, 2) == [links[0], links[2]]

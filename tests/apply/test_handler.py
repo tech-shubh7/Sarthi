@@ -837,21 +837,33 @@ async def test_a_board_auto_submit_expiry_still_waits_when_board_auto_apply_is_o
     assert queue.claim([names.APPLY_PREVIEW]) is not None
 
 
+@pytest.mark.parametrize("first_outcome", ["submitted", "unconfirmed", "interrupted"])
 async def test_submit_checks_for_a_duplicate_role_after_filling(
     conn: sqlite3.Connection,
     job_store: JobStore,
     queue: TaskQueue,
     tmp_path: Path,
     clock: FakeClock,
+    first_outcome: str,
 ) -> None:
     first = job_at(job_store, LEVER)
     next_job = job_at(job_store, "https://boards.greenhouse.io/acme/jobs/2", country="GB")
     engine = FakeEngine(FILLED)
     worker = applier(conn, job_store, queue, tmp_path, engine, clock)
     worker.applications.record(next_job, ApplicationStatus.FILLED, site="boards.greenhouse.io")
-    worker.applications.record(first, ApplicationStatus.SUBMITTED, site="jobs.lever.co")
+    if first_outcome == "submitted":
+        worker.applications.record(first, ApplicationStatus.SUBMITTED, site="jobs.lever.co")
+    elif first_outcome == "unconfirmed":
+        worker.applications.record(
+            first, ApplicationStatus.NEEDS_HUMAN, detail="Submission unconfirmed: check it"
+        )
+    else:
+        worker.applications.mark_press_started(first)
     await worker.handle_submit(TaskRecord(1, names.SUBMIT, next_job, {"code": FILLED.code, "auto": True}, 1))
-    assert payload(queue, names.APPLY_RESULT)["outcome"] == "duplicate"
+    result = payload(queue, names.APPLY_RESULT)
+    assert result["outcome"] == ("duplicate" if first_outcome == "submitted" else "needs_human")
+    if first_outcome != "submitted":
+        assert "Another posting for this role" in result["detail"]
     assert engine.closed == [next_job]
     assert not worker.applications.was_sent(next_job)
 

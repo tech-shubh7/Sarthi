@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from playwright.async_api import Page
 
 from sarthi.apply import adapters
 from sarthi.apply.adapters import THANKS, PostingClosedError, adapter_for, apply_url, is_workday
@@ -423,7 +424,12 @@ def local_site() -> Iterator[str]:
 
 async def test_resume_preflight_finds_a_real_upload_without_filling_or_submitting(
     engine: ApplyEngine,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    async def unexpected_content(_page: Page) -> str:
+        pytest.fail("ordinary preflight must not serialize the entire document")
+
+    monkeypatch.setattr(Page, "content", unexpected_content)
     route, _ = await engine.inspect_resume_route("probe", url("basic.html"))
     assert route is ResumeRoute.UPLOAD
     assert not engine.can_submit("probe", "anything")
@@ -435,6 +441,9 @@ async def test_resume_preflight_finds_a_real_upload_without_filling_or_submittin
         ("<form><button>Apply with your saved profile</button></form>", ResumeRoute.SAVED),
         ('<form><label><input type="radio" checked>Existing_Resume.pdf</label></form>', ResumeRoute.SAVED),
         ('<form><label for="f">Cover letter</label><input id="f" type="file"></form>', ResumeRoute.UNKNOWN),
+        ('<form><input name="resumeFile" type="file"></form>', ResumeRoute.UPLOAD),
+        ('<form><input name="candidate_cv" type="file"></form>', ResumeRoute.UPLOAD),
+        ('<form><input name="cover_letter" type="file"></form>', ResumeRoute.UNKNOWN),
         ("<form><button>Apply now</button></form>", ResumeRoute.UNKNOWN),
         ('<form><label for="f">Résumé</label><input id="f" type="file" required></form>', ResumeRoute.UPLOAD),
     ],

@@ -16,6 +16,7 @@ import asyncio
 import logging
 import math
 import random
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -136,31 +137,49 @@ def matched_company_boards(links: Sequence[str], limit: int) -> list[str]:
 def _company_board(entry: str) -> CompanyBoardSource | None:
     value = entry.strip()
     if value.casefold().startswith(("https://", "http://")):
-        try:
-            parsed = urlsplit(value)
-            if (
-                parsed.scheme != "https"
-                or not parsed.hostname
-                or parsed.username is not None
-                or parsed.port not in (None, 443)
-            ):
-                return None
-            host = parsed.hostname
-            tenant, _, suffix = host.partition(".")
-            if suffix == "turbohire.co" and valid_tenant(tenant):
-                return CompanyBoardSource("turbohire", tenant)
-            resolved = resolve_careers_url(value)
-        except ValueError:
-            return None
-        return CompanyBoardSource(str(resolved.ats), resolved.slug) if resolved else None
+        return _company_board_url(value)
     system, slash, slug = value.partition("/")
-    if not system.strip().replace("-", "").replace("_", "").isalnum():
+    system, slug = system.strip().lower(), slug.strip()
+    if not slash or not slug or not system.replace("-", "").replace("_", "").isalnum():
         return None
-    return (
-        CompanyBoardSource(system.strip().lower(), slug.strip())
-        if slash and system.strip() and slug.strip()
-        else None
-    )
+    if system == "workday":
+        board = _company_board_url(slug)
+        return board if board is not None and board.system == system else None
+    return CompanyBoardSource(system, slug)
+
+
+def _company_board_url(value: str) -> CompanyBoardSource | None:
+    try:
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.port not in (None, 443)
+        ):
+            return None
+        host = parsed.hostname
+        tenant, _, suffix = host.partition(".")
+        if suffix == "turbohire.co" and valid_tenant(tenant):
+            return CompanyBoardSource("turbohire", tenant)
+        resolved = resolve_careers_url(value)
+    except ValueError:
+        return None
+    if resolved is None:
+        return None
+    system = str(resolved.ats)
+    slug = _workday_board_url(host, parsed.path) if system == "workday" else resolved.slug
+    return CompanyBoardSource(system, slug) if slug else None
+
+
+def _workday_board_url(host: str, path: str) -> str | None:
+    """Return the career site URL the scraper expects, without the locale or posting path."""
+    segments = path.strip("/").split("/")
+    if re.fullmatch(r"[a-z]{2,3}-[a-z]{2}", segments[0], re.IGNORECASE):
+        segments = segments[1:]
+    if not segments or segments[0].casefold() in {"", "job", "wday"}:
+        return None
+    return f"https://{host}/{segments[0]}"
 
 
 def look_back_hours(kind: str, state: SourceState | None, now: datetime) -> int:
